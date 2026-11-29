@@ -7,7 +7,10 @@ const usercontroller = require('../../controller/usercontroller');
 const giftlistcontroller = require('../../controller/giftlistcontroller');
 const { getAuthorizationUrl, getClient } = require('../../config/keycloak');
 
-let refreshTokens = [];
+// Lifetime of the access token. The client renews it each time the user comes
+// back to the application (POST /auth/refresh), so it stays valid for another
+// period each time. Can be overridden with AUTH_TOKEN_EXPIRATION_TIME.
+const DEFAULT_TOKEN_EXPIRATION_TIME = '7d';
 
 const authenticateJWT = (req, res, next) => {
     const authHeader = req.headers.authorization;
@@ -30,13 +33,11 @@ const authenticateJWT = (req, res, next) => {
 };
 
 const generateAccessToken = (user) => {
-    return jwt.sign(user.get({ plain: true }), process.env.AUTH_SECRET, { expiresIn: process.env.AUTH_TOKEN_EXPIRATION_TIME });
-}
-
-const generateRefreshToken = (user) => {
-    const refreshToken = jwt.sign(user.get({ plain: true }), process.env.AUTH_REFRESH_SECRET);
-    refreshTokens.push(refreshToken);
-    return refreshToken;
+    // never put the password (hash) in a token: it is only base64 encoded, not encrypted
+    const { password, ...payload } = user.get({ plain: true });
+    return jwt.sign(payload, process.env.AUTH_SECRET, {
+        expiresIn: process.env.AUTH_TOKEN_EXPIRATION_TIME || DEFAULT_TOKEN_EXPIRATION_TIME
+    });
 }
 
 /**
@@ -121,32 +122,34 @@ authApi.get('/whoami', authenticateJWT, (req, res) => {
     res.status(200).json(profile).end();
 });
 
+/**
+ * Renew the session: a still valid access token is exchanged for a new one that
+ * is valid for a full period again (7 days by default). The client calls this
+ * each time the user comes back to the application.
+ * An expired or invalid token is rejected by authenticateJWT (403): the user
+ * has to log in again.
+ */
 authApi.post('/refresh', authenticateJWT, async (req, res) => {
-    const { token } = req.body;
+    try {
+        // reload the user: it needs to be a sequelize instance, and it must still exist
+        const sqlUser = await User.findByPk(req.user.id);
+        if (!sqlUser) {
+            logger.warn(`Cannot renew the token: user ${req.user.id} not found.`);
+            return res.sendStatus(401);
+        }
 
-    if (!token) {
-        return res.sendStatus(401);
+        const accessToken = generateAccessToken(sqlUser);
+
+        res.json({
+            accessToken
+        });
+    } catch (error) {
+        logger.error(`Cannot renew the token: ${error}`);
+        res.sendStatus(500);
     }
-
-    if (!refreshTokens.includes(token)) {
-        return res.sendStatus(403);
-    }
-
-    // need to get a sequelize instance of the user before regenerating token
-    const sqlUser = await User.findByPk(req.user.id);
-
-    const accessToken = generateAccessToken(sqlUser);
-
-    res.json({
-        accessToken
-    });
 });
 
 authApi.post('/logout', authenticateJWT, (req, res) => {
-    const { token } = req.body;
-
-    refreshTokens = refreshTokens.filter(t => t !== token);
-
     // Clear session data to prevent issues with subsequent logins
     if (req.session) {
         delete req.session.codeVerifier;
@@ -275,19 +278,19 @@ authApi.get('/keycloak/callback', async (req, res) => {
             throw new Error('Failed to create or login user');
         }
 
-        // Generate JWT tokens for the application
+        // Generate the JWT for the application
         const accessToken = generateAccessToken(user);
-        const refreshToken = generateRefreshToken(user);
 
         // Clear session data
         delete req.session.codeVerifier;
         delete req.session.authStartTime;
 
-        // Redirect to client with tokens
+        // Redirect to client with the token
         // When serving both API and client from the same server, use relative URL
-        const clientRedirectUrl = `${process.env.CLIENT_URL}/auth/callback?token=${accessToken}&refresh=${refreshToken}`;
+        const clientRedirectUrl = `${process.env.CLIENT_URL}/auth/callback?token=${accessToken}`;
 
-        logger.debug(`Redirecting to client callback: ${clientRedirectUrl}`);
+        // do not log the token itself
+        logger.debug(`Redirecting to client callback: ${process.env.CLIENT_URL}/auth/callback`);
 
         res.redirect(301, clientRedirectUrl);
     } catch (error) {

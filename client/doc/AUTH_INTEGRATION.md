@@ -4,7 +4,7 @@ This guide explains how the Keycloak OIDC authentication is integrated into the 
 
 ## Overview
 
-The client application has been configured to work with Keycloak authentication through a server-side OIDC flow. When users click the "Keycloak SSO" button, they are redirected to the Keycloak server for authentication, and after successful login, they are redirected back with JWT tokens.
+The client application has been configured to work with Keycloak authentication through a server-side OIDC flow. When users click the "Keycloak SSO" button, they are redirected to the Keycloak server for authentication, and after successful login, they are redirected back with a JWT.
 
 ## Architecture
 
@@ -29,11 +29,13 @@ The client application has been configured to work with Keycloak authentication 
    - Server creates/updates user in database
    - Server generates application JWT token
 
-5. **Client Receives Tokens**
-   - Server redirects to client: `http://localhost:3000/auth/callback?token=...&refresh=...`
-   - Client component extracts tokens from URL
-   - Client stores tokens in context and localStorage
+5. **Client Receives the Token**
+   - Server redirects to client: `http://localhost:3000/auth/callback?token=...`
+   - Client component extracts the token from the URL
+   - Client stores the token in context and localStorage
    - Client redirects to main application
+   - From then on the token is renewed each time the user comes back to the
+     application (see `TOKEN_REFRESH.md`)
 
 ## Components
 
@@ -45,9 +47,8 @@ This component handles the authentication callback from the server:
 
 ```typescript
 export function KeycloakCallback() {
-  // 1. Extract tokens from URL parameters
+  // 1. Extract the token from URL parameters
   const token = searchParams.get('token');
-  const refreshToken = searchParams.get('refresh');
   
   // 2. Decode JWT to get user profile
   const payload = JSON.parse(atob(token.split('.')[1]));
@@ -61,7 +62,7 @@ export function KeycloakCallback() {
     // ...
   });
   
-  // 4. Store tokens in localStorage
+  // 4. Store the token in localStorage
   localStorage.setItem('jwt', token);
   
   // 5. Redirect to main application
@@ -148,9 +149,9 @@ const routes: Routes = {
 
 ## Token Management
 
-### Storing Tokens
+### Storing the Token
 
-Tokens are stored in two places:
+The token is stored in two places:
 
 1. **LoginContext**: For application-wide access to authentication state
 2. **localStorage**: For persistence across page reloads
@@ -159,17 +160,27 @@ Tokens are stored in two places:
 // In KeycloakCallback component
 setLoginInfo({
   jwt: token,
-  accessToken: refreshToken,
   // ... other user data
 });
 
 localStorage.setItem('jwt', token);
-localStorage.setItem('refreshToken', refreshToken);
 ```
 
-### Using Tokens
+The token is valid 7 days and is renewed each time the user comes back to the
+application. See `TOKEN_REFRESH.md` for the details.
 
-To make authenticated API requests, include the JWT token in the Authorization header:
+### Using the Token
+
+To make authenticated API requests from a component, use the
+`useAuthenticatedApi()` hook, which sends the current JWT in the
+`Authorization` header:
+
+```typescript
+const api = useAuthenticatedApi();
+const response = await api.get(`${apiBaseUrl}/some-endpoint`);
+```
+
+Without the hook, add the header yourself:
 
 ```typescript
 const response = await fetch(`${apiBaseUrl}/some-endpoint`, {
@@ -183,7 +194,7 @@ const response = await fetch(`${apiBaseUrl}/some-endpoint`, {
 
 ### Token Verification
 
-The existing `checkToken` function in `LoginContext` verifies the token:
+The `checkToken` function in `LoginContext` verifies the token:
 
 ```typescript
 const checkToken = async () => {
@@ -195,11 +206,11 @@ const checkToken = async () => {
   });
 
   if (!response.ok) {
-    loginInfo.jwt = '';
-    setLoginInfo(loginInfo);
+    // Clear invalid token
+    setLoginInfo({ ...loginInfo, jwt: '' });
   }
 
-  return !response.ok;
+  return response.ok;
 };
 ```
 
@@ -252,9 +263,9 @@ Open browser developer tools and check:
 ```javascript
 // In Console
 localStorage.getItem('jwt')
-localStorage.getItem('refreshToken')
+localStorage.getItem('kdolist_auth')
 
-// Should show your JWT tokens
+// Should show your JWT and the stored login information
 ```
 
 ### 4. Test Protected Routes
@@ -324,13 +335,14 @@ To debug the authentication flow:
 
 ### Best Practices
 
-1. **Token Refresh**
-   - Implement automatic token refresh before expiration
-   - Use the refresh token endpoint: `POST /api/v1/auth/refresh`
+1. **Token Renewal**
+   - The token is valid 7 days and renewed automatically each time the user
+     comes back to the application (`POST /api/v1/auth/refresh`)
+   - See `TOKEN_REFRESH.md`
 
 2. **Logout**
-   - Clear tokens from localStorage on logout
-   - Call server logout endpoint to invalidate tokens
+   - Clear the token from localStorage on logout
+   - Call the server logout endpoint to clear the server session
    - Redirect to login page
 
 3. **Error Handling**
@@ -361,7 +373,6 @@ useEffect(() => {
       } else {
         // Token expired, clear storage
         localStorage.removeItem('jwt');
-        localStorage.removeItem('refreshToken');
       }
     });
   }
@@ -380,16 +391,14 @@ const handleLogout = async () => {
         'Authorization': `Bearer ${loginInfo.jwt}`,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ 
-        token: localStorage.getItem('refreshToken') 
-      })
+      body: JSON.stringify({})
     });
   } catch (error) {
     console.error('Logout error:', error);
   } finally {
     // Clear local storage
     localStorage.removeItem('jwt');
-    localStorage.removeItem('refreshToken');
+    localStorage.removeItem('kdolist_auth');
     
     // Clear context
     setLoginInfo(defaultLoginInfo);
@@ -402,14 +411,14 @@ const handleLogout = async () => {
 
 ## Next Steps
 
-1. **Implement Token Refresh**: Add automatic token refresh logic
-2. **Add Error Boundaries**: Wrap authentication components in error boundaries
-3. **Enhance UX**: Add loading states and better error messages
-4. **Security Audit**: Review and enhance security measures for production
-5. **Testing**: Add unit and integration tests for authentication flow
+1. **Add Error Boundaries**: Wrap authentication components in error boundaries
+2. **Enhance UX**: Add loading states and better error messages
+3. **Security Audit**: Review and enhance security measures for production
+4. **Testing**: Add unit and integration tests for authentication flow
 
 ## Related Documentation
 
-- Server Setup: `server/KEYCLOAK_SETUP.md`
-- Server Configuration: `server/.env.keycloak.sample`
+- Session and token renewal: `TOKEN_REFRESH.md`
+- Server Setup: `server/doc/KEYCLOAK_SETUP.md`
+- Server Configuration: `server/.env.sample`
 - Keycloak Documentation: https://www.keycloak.org/documentation

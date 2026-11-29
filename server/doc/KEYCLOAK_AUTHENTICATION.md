@@ -190,8 +190,7 @@ KEYCLOAK_REDIRECT_URI=http://localhost:3001/api/v1/auth/keycloak/callback
 
 # JWT Configuration
 AUTH_SECRET=your-jwt-secret
-AUTH_REFRESH_SECRET=your-refresh-secret
-AUTH_TOKEN_EXPIRATION_TIME=1h
+AUTH_TOKEN_EXPIRATION_TIME=7d
 
 # Session Configuration
 SESSION_SECRET=your-session-secret
@@ -227,9 +226,9 @@ GET /api/v1/auth/keycloak/callback?code={auth_code}&state={state}
 
 Handles callback from Keycloak, exchanges authorization code for tokens.
 
-**Response**: HTTP 302 Redirect to client with JWT tokens
+**Response**: HTTP 302 Redirect to client with the JWT
 
-Success: `http://localhost:3000/auth/callback?token={jwt}&refresh={refresh_token}`
+Success: `http://localhost:3000/auth/callback?token={jwt}`
 Error: `http://localhost:3000/auth/error?message={error_message}`
 
 ---
@@ -256,18 +255,18 @@ Verifies JWT token and returns user profile.
 
 ---
 
-#### Refresh Token
+#### Renew Token
 ```
 POST /api/v1/auth/refresh
 Headers:
   Authorization: Bearer {jwt_token}
-Body:
-{
-  "token": "refresh_token"
-}
 ```
 
-Refreshes JWT token.
+Renews the session: a still valid JWT is exchanged for a new one that is valid
+for a full period again (`AUTH_TOKEN_EXPIRATION_TIME`, 7 days by default). The
+client calls it each time the user comes back to the application, so the user
+stays logged in as long as they come back at least once per period. An expired
+token is rejected with `403` and the user has to log in again.
 
 **Response**:
 ```json
@@ -283,13 +282,9 @@ Refreshes JWT token.
 POST /api/v1/auth/logout
 Headers:
   Authorization: Bearer {jwt_token}
-Body:
-{
-  "token": "refresh_token"
-}
 ```
 
-Invalidates refresh token.
+Clears the server session.
 
 **Response**: `200 OK`
 
@@ -367,10 +362,11 @@ Invalidates refresh token.
    - Verify token in Authorization header
    - Check `/api/v1/auth/whoami` response
 
-3. **Token Refresh**
-   - Wait for token to expire
-   - Attempt token refresh
-   - Verify new token works
+3. **Token Renewal**
+   - Call `POST /api/v1/auth/refresh` with the current (valid) token
+   - Verify the new token works and expires `AUTH_TOKEN_EXPIRATION_TIME` later
+   - Wait for a token to expire (use a short `AUTH_TOKEN_EXPIRATION_TIME` in
+     development) and verify that renewing it is rejected with `403`
 
 4. **Logout**
    - Perform logout
@@ -434,8 +430,9 @@ Enable detailed logging for:
 
 ### Documentation
 
-- [Server Setup Guide](server/KEYCLOAK_SETUP.md)
-- [Client Integration Guide](client/AUTH_INTEGRATION.md)
+- [Server Setup Guide](KEYCLOAK_SETUP.md)
+- [Client Integration Guide](../../client/doc/AUTH_INTEGRATION.md)
+- [Session and token renewal (client)](../../client/doc/TOKEN_REFRESH.md)
 - [Keycloak Documentation](https://www.keycloak.org/documentation)
 - [OpenID Connect Spec](https://openid.net/connect/)
 - [PKCE RFC 7636](https://datatracker.ietf.org/doc/html/rfc7636)

@@ -15,9 +15,8 @@ export function KeycloakCallback() {
   useEffect(() => {
     const handleCallback = async () => {
       try {
-        // Extract tokens from URL parameters
+        // Extract the token from URL parameters
         const token = searchParams.get('token');
-        const refreshToken = searchParams.get('refresh');
 
         if (!token) {
           throw new Error('No authentication token received');
@@ -45,7 +44,6 @@ export function KeycloakCallback() {
           lastname: payload.lastname || undefined,
           email: payload.email || undefined,
           jwt: token,
-          accessToken: refreshToken || undefined,
           accessTokenProvider: 'KEYCLOAK',
           profile: {
             id: payload.id || '',
@@ -57,9 +55,6 @@ export function KeycloakCallback() {
 
         // Store token in localStorage for persistence
         localStorage.setItem('jwt', token);
-        if (refreshToken) {
-          localStorage.setItem('refreshToken', refreshToken);
-        }
 
         // Check if there's a stored redirect URL (e.g., from share target)
         const redirectUrl = sessionStorage.getItem('kdolist_redirect_after_login');

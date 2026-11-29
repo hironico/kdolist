@@ -1,5 +1,10 @@
-import { createContext, FC, PropsWithChildren, useState } from 'react';
+import { createContext, FC, PropsWithChildren, useCallback, useEffect, useRef, useState } from 'react';
 import { apiBaseUrl } from './config';
+
+// The token lasts 7 days on the server. Each time the user comes back to the
+// application it is renewed for another 7 days, but no more than once per hour
+// (renewing on every return would only add requests).
+const TOKEN_RENEW_MIN_INTERVAL_MS = 60 * 60 * 1000;
 
 export interface LoginProfile {
   id: string;
@@ -160,8 +165,14 @@ export const LoginContextProvider: FC<PropsWithChildren> = (props) => {
   const [giftListContents, setGiftListContents] = useState<AppContext['giftListContents']>([]);
   const [updateAvailable, setUpdateAvailable] = useState(false);
 
+  // Always the latest login info, for async code (token renewal) that would
+  // otherwise work with a stale copy and overwrite a newer state.
+  const loginInfoRef = useRef(loginInfo);
+  loginInfoRef.current = loginInfo;
+
   // Wrapper to persist login info to localStorage
   const setLoginInfo = (info: LoginInfoProps) => {
+    loginInfoRef.current = info;
     setLoginInfoState(info);
     
     // Persist to localStorage
@@ -197,9 +208,19 @@ export const LoginContextProvider: FC<PropsWithChildren> = (props) => {
     return response.ok;
   };
 
+  /**
+   * Renews the session: exchanges the current (still valid) token for a new one
+   * that is valid for a full period again.
+   *
+   * - success: the new token is stored.
+   * - 401/403 (token expired or user gone): the token is cleared, the user has
+   *   to log in again.
+   * - network or server error: the token is kept, so being offline does not log
+   *   the user out.
+   */
   const refreshToken = async () => {
-    if (!loginInfo.jwt || !loginInfo.accessToken) {
-      console.error('No JWT or refresh token available');
+    const sentJwt = loginInfoRef.current.jwt;
+    if (!sentJwt) {
       return false;
     }
 
@@ -207,33 +228,68 @@ export const LoginContextProvider: FC<PropsWithChildren> = (props) => {
       const response = await fetch(`${apiBaseUrl}/auth/refresh`, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${loginInfo.jwt}`,
+          Authorization: `Bearer ${sentJwt}`,
         },
-        body: JSON.stringify({ token: loginInfo.accessToken }),
       });
+
+      // The user logged out (or logged in again) while waiting: do not resurrect the old session.
+      if (loginInfoRef.current.jwt !== sentJwt) {
+        return false;
+      }
 
       if (response.ok) {
         const data = await response.json();
-        const newJwt = data.accessToken;
-
-        // Update login info with new JWT
-        const updatedInfo = { ...loginInfo, jwt: newJwt };
-        setLoginInfo(updatedInfo);
-
-        console.log('Token refreshed successfully');
+        setLoginInfo({ ...loginInfoRef.current, jwt: data.accessToken });
         return true;
-      } else {
-        console.error('Token refresh failed:', response.status);
-        // Clear auth on refresh failure
-        setLoginInfo({ ...loginInfo, jwt: '', accessToken: '' });
-        return false;
       }
+
+      console.error('Token refresh failed:', response.status);
+      if (response.status === 401 || response.status === 403) {
+        setLoginInfo({ ...loginInfoRef.current, jwt: '', accessToken: '' });
+      }
+      return false;
     } catch (error) {
       console.error('Error refreshing token:', error);
       return false;
     }
   };
+
+  // Renew the token when the app starts and each time the user comes back to it
+  // (tab or installed PWA back in the foreground), at most once per hour.
+  const lastRenewRef = useRef(0);
+  const renewingRef = useRef(false);
+  const refreshTokenRef = useRef(refreshToken);
+  refreshTokenRef.current = refreshToken;
+
+  const renewSessionIfDue = useCallback(async () => {
+    if (!loginInfoRef.current.jwt || renewingRef.current) return;
+    if (Date.now() - lastRenewRef.current < TOKEN_RENEW_MIN_INTERVAL_MS) return;
+
+    renewingRef.current = true;
+    try {
+      if (await refreshTokenRef.current()) {
+        lastRenewRef.current = Date.now();
+      }
+    } finally {
+      renewingRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    renewSessionIfDue();
+
+    const onBackToApp = () => {
+      if (document.visibilityState === 'visible') {
+        renewSessionIfDue();
+      }
+    };
+    document.addEventListener('visibilitychange', onBackToApp);
+    window.addEventListener('focus', onBackToApp);
+    return () => {
+      document.removeEventListener('visibilitychange', onBackToApp);
+      window.removeEventListener('focus', onBackToApp);
+    };
+  }, [renewSessionIfDue]);
 
   return (
     <LoginContext.Provider

@@ -106,8 +106,7 @@ KEYCLOAK_REDIRECT_URI=http://localhost:3001/api/v1/auth/keycloak/callback
 
 # JWT Configuration
 AUTH_SECRET=your-jwt-secret-key
-AUTH_REFRESH_SECRET=your-refresh-secret-key
-AUTH_TOKEN_EXPIRATION_TIME=1h
+AUTH_TOKEN_EXPIRATION_TIME=7d
 
 # Session Configuration
 SESSION_SECRET=your-session-secret-key
@@ -149,8 +148,8 @@ Ensure your database is configured and the `SocialAccount` table supports the `K
 - **GET** `/api/v1/auth/keycloak/login` - Initiate Keycloak login
 - **GET** `/api/v1/auth/keycloak/callback` - Handle Keycloak callback
 - **GET** `/api/v1/auth/whoami` - Verify JWT token (requires Authorization header)
-- **POST** `/api/v1/auth/refresh` - Refresh JWT token
-- **POST** `/api/v1/auth/logout` - Logout and invalidate refresh token
+- **POST** `/api/v1/auth/refresh` - Renew the JWT (valid again for `AUTH_TOKEN_EXPIRATION_TIME`, 7 days by default)
+- **POST** `/api/v1/auth/logout` - Logout (clears the server session)
 
 ## Testing the Integration
 
@@ -260,7 +259,7 @@ logger.level = 'debug';
 
 ## Client Integration
 
-See `client/AUTH_INTEGRATION.md` for instructions on integrating the authentication flow in your React client application.
+See `client/doc/AUTH_INTEGRATION.md` for instructions on integrating the authentication flow in your React client application.
 
 ## Additional Resources
 

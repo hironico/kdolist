@@ -333,7 +333,7 @@ app.get('*', (req, res) => {
 | `KEYCLOAK_REDIRECT_URI` | Yes | - | Server callback URL |
 | `CLIENT_URL` | No | http://localhost:3000 | Where to redirect after auth |
 | `AUTH_SECRET` | Yes | - | JWT signing secret |
-| `AUTH_REFRESH_SECRET` | Yes | - | Refresh token secret |
+| `AUTH_TOKEN_EXPIRATION_TIME` | No | 7d | Lifetime of a JWT. The client renews it each time the user comes back to the app, so users stay logged in as long as they return within this period |
 | `SESSION_SECRET` | Yes | - | Session encryption secret |
 
 ## Additional Resources

@@ -9,88 +9,44 @@ import {
 } from '@/utils/api';
 
 /**
- * Custom hook that provides authenticated API methods with automatic token refresh
+ * Custom hook that provides API methods sending the current JWT.
+ *
+ * The session itself is renewed by the LoginContext (on start and when the user
+ * comes back to the app), not by these methods.
  * @returns Object with authenticated API methods
  */
 export function useAuthenticatedApi() {
-  const { loginInfo, setLoginInfo } = useContext(LoginContext);
-
-  // Callback to update JWT when token is refreshed
-  const handleTokenRefresh = useCallback(
-    (newJwt: string) => {
-      const updatedInfo = { ...loginInfo, jwt: newJwt };
-      setLoginInfo(updatedInfo);
-      console.log('Token refreshed and stored');
-    },
-    [loginInfo, setLoginInfo]
-  );
+  const { loginInfo } = useContext(LoginContext);
+  const jwt = loginInfo.jwt || '';
 
   // Authenticated GET request
   const get = useCallback(
-    async (url: string): Promise<Response> => {
-      return authenticatedGet(
-        url,
-        loginInfo.jwt || '',
-        loginInfo.accessToken,
-        handleTokenRefresh
-      );
-    },
-    [loginInfo.jwt, loginInfo.accessToken, handleTokenRefresh]
+    async (url: string): Promise<Response> => authenticatedGet(url, jwt),
+    [jwt]
   );
 
   // Authenticated POST request
   const post = useCallback(
-    async (url: string, body: any): Promise<Response> => {
-      return authenticatedPost(
-        url,
-        body,
-        loginInfo.jwt || '',
-        loginInfo.accessToken,
-        handleTokenRefresh
-      );
-    },
-    [loginInfo.jwt, loginInfo.accessToken, handleTokenRefresh]
+    async (url: string, body: unknown): Promise<Response> => authenticatedPost(url, body, jwt),
+    [jwt]
   );
 
   // Authenticated PUT request
   const put = useCallback(
-    async (url: string, body: any): Promise<Response> => {
-      return authenticatedPut(
-        url,
-        body,
-        loginInfo.jwt || '',
-        loginInfo.accessToken,
-        handleTokenRefresh
-      );
-    },
-    [loginInfo.jwt, loginInfo.accessToken, handleTokenRefresh]
+    async (url: string, body: unknown): Promise<Response> => authenticatedPut(url, body, jwt),
+    [jwt]
   );
 
   // Authenticated PATCH request
   const patch = useCallback(
-    async (url: string, body: any): Promise<Response> => {
-      return authenticatedPatch(
-        url,
-        body,
-        loginInfo.jwt || '',
-        loginInfo.accessToken,
-        handleTokenRefresh
-      );
-    },
-    [loginInfo.jwt, loginInfo.accessToken, handleTokenRefresh]
+    async (url: string, body: unknown): Promise<Response> => authenticatedPatch(url, body, jwt),
+    [jwt]
   );
 
   // Authenticated DELETE request
   const del = useCallback(
-    async (url: string): Promise<Response> => {
-      return authenticatedDelete(
-        url,
-        loginInfo.jwt || '',
-        loginInfo.accessToken,
-        handleTokenRefresh
-      );
-    },
-    [loginInfo.jwt, loginInfo.accessToken, handleTokenRefresh]
+    async (url: string): Promise<Response> => authenticatedDelete(url, jwt),
+    [jwt]
   );
 
   return {

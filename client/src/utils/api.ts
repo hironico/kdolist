@@ -1,209 +1,87 @@
-import { apiBaseUrl } from '@/config';
-
-interface RefreshResponse {
-  accessToken: string;
-}
-
 /**
- * Refreshes the JWT access token using the refresh token
- * @param refreshToken The refresh token
- * @param currentJwt The current JWT (required for authentication)
- * @returns New access token or null if refresh failed
- */
-export async function refreshAccessToken(
-  refreshToken: string,
-  currentJwt: string
-): Promise<string | null> {
-  try {
-    const response = await fetch(`${apiBaseUrl}/auth/refresh`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${currentJwt}`,
-      },
-      body: JSON.stringify({ token: refreshToken }),
-    });
-
-    if (!response.ok) {
-      console.error('Token refresh failed:', response.status);
-      return null;
-    }
-
-    const data: RefreshResponse = await response.json();
-    return data.accessToken;
-  } catch (error) {
-    console.error('Error refreshing token:', error);
-    return null;
-  }
-}
-
-/**
- * Makes an authenticated API request with automatic token refresh on 401
+ * Makes an authenticated API request: adds the `Authorization: Bearer <jwt>`
+ * header and returns the response as is.
+ *
+ * There is no retry here: the session is renewed by the LoginContext (see
+ * `refreshToken` in LoginContext.tsx) when the app starts and when the user comes
+ * back to it. A 401/403 response here means the session is over.
+ *
  * @param url The API endpoint URL
  * @param options Fetch options
  * @param jwt Current JWT token
- * @param refreshToken Refresh token for getting new JWT
- * @param onTokenRefresh Callback when token is refreshed
  * @returns Fetch response
  */
-export async function fetchWithTokenRefresh(
+export async function authenticatedFetch(
   url: string,
   options: RequestInit,
-  jwt: string,
-  refreshToken: string | undefined,
-  onTokenRefresh?: (newJwt: string) => void
+  jwt: string
 ): Promise<Response> {
-  // Add authorization header
-  const headers = {
-    ...options.headers,
-    Authorization: `Bearer ${jwt}`,
-  };
-
-  // First attempt with current token
-  let response = await fetch(url, {
+  return fetch(url, {
     ...options,
-    headers,
+    headers: {
+      ...options.headers,
+      Authorization: `Bearer ${jwt}`,
+    },
   });
-
-  // If 401/403 and we have a refresh token, try to refresh
-  if ((response.status === 401 || response.status === 403) && refreshToken) {
-    console.log('Token expired, attempting refresh...');
-
-    const newJwt = await refreshAccessToken(refreshToken, jwt);
-
-    if (newJwt) {
-      console.log('Token refreshed successfully, retrying request');
-
-      // Update the stored token
-      if (onTokenRefresh) {
-        onTokenRefresh(newJwt);
-      }
-
-      // Retry the original request with new token
-      const newHeaders = {
-        ...options.headers,
-        Authorization: `Bearer ${newJwt}`,
-      };
-
-      response = await fetch(url, {
-        ...options,
-        headers: newHeaders,
-      });
-    } else {
-      console.error('Token refresh failed, user needs to re-login');
-    }
-  }
-
-  return response;
 }
 
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
 /**
- * Helper for making authenticated GET requests with auto-refresh
+ * Helper for making authenticated GET requests
  */
-export async function authenticatedGet(
-  url: string,
-  jwt: string,
-  refreshToken: string | undefined,
-  onTokenRefresh?: (newJwt: string) => void
-): Promise<Response> {
-  return fetchWithTokenRefresh(
-    url,
-    { method: 'GET' },
-    jwt,
-    refreshToken,
-    onTokenRefresh
-  );
+export async function authenticatedGet(url: string, jwt: string): Promise<Response> {
+  return authenticatedFetch(url, { method: 'GET' }, jwt);
 }
 
 /**
- * Helper for making authenticated POST requests with auto-refresh
+ * Helper for making authenticated POST requests with a JSON body
  */
 export async function authenticatedPost(
   url: string,
-  body: any,
-  jwt: string,
-  refreshToken: string | undefined,
-  onTokenRefresh?: (newJwt: string) => void
+  body: unknown,
+  jwt: string
 ): Promise<Response> {
-  return fetchWithTokenRefresh(
+  return authenticatedFetch(
     url,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-    },
-    jwt,
-    refreshToken,
-    onTokenRefresh
+    { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) },
+    jwt
   );
 }
 
 /**
- * Helper for making authenticated PUT requests with auto-refresh
+ * Helper for making authenticated PUT requests with a JSON body
  */
 export async function authenticatedPut(
   url: string,
-  body: any,
-  jwt: string,
-  refreshToken: string | undefined,
-  onTokenRefresh?: (newJwt: string) => void
+  body: unknown,
+  jwt: string
 ): Promise<Response> {
-  return fetchWithTokenRefresh(
+  return authenticatedFetch(
     url,
-    {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-    },
-    jwt,
-    refreshToken,
-    onTokenRefresh
+    { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify(body) },
+    jwt
   );
 }
 
 /**
- * Helper for making authenticated PATCH requests with auto-refresh
+ * Helper for making authenticated PATCH requests with a JSON body
  */
 export async function authenticatedPatch(
   url: string,
-  body: any,
-  jwt: string,
-  refreshToken: string | undefined,
-  onTokenRefresh?: (newJwt: string) => void
+  body: unknown,
+  jwt: string
 ): Promise<Response> {
-  return fetchWithTokenRefresh(
+  return authenticatedFetch(
     url,
-    {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-    },
-    jwt,
-    refreshToken,
-    onTokenRefresh
+    { method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify(body) },
+    jwt
   );
 }
 
 /**
- * Helper for making authenticated DELETE requests with auto-refresh
+ * Helper for making authenticated DELETE requests
  */
-export async function authenticatedDelete(
-  url: string,
-  jwt: string,
-  refreshToken: string | undefined,
-  onTokenRefresh?: (newJwt: string) => void
-): Promise<Response> {
-  return fetchWithTokenRefresh(
-    url,
-    { method: 'DELETE' },
-    jwt,
-    refreshToken,
-    onTokenRefresh
-  );
+export async function authenticatedDelete(url: string, jwt: string): Promise<Response> {
+  return authenticatedFetch(url, { method: 'DELETE' }, jwt);
 }

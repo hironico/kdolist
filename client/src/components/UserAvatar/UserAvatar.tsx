@@ -67,21 +67,22 @@ const UserAvatar = () => {
     handleMenuClose();
 
     try {
-      // Call server logout endpoint
-      const refreshToken = localStorage.getItem('refreshToken');
-      if (refreshToken) {
+      // Call server logout endpoint (clears the server session)
+      if (appContext.loginInfo.jwt) {
         await fetch(`${apiBaseUrl}/auth/logout`, {
           method: 'POST',
           headers: {
             'Authorization': `Bearer ${appContext.loginInfo.jwt}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ token: refreshToken }),
+          body: JSON.stringify({}),
         });
       }
 
       // Clear ALL authentication-related data from local storage
       localStorage.removeItem('jwt');
+      // legacy key: refresh tokens are not used anymore, but sessions opened
+      // before that still have one in their storage
       localStorage.removeItem('refreshToken');
       localStorage.removeItem('kdolist_auth');
 
