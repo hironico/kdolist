@@ -16,7 +16,7 @@ export { FLOATING_ACTION_PILL_CLEARANCE };
  * Global Floating Action Pill, mounted once at the application level.
  *
  * Since the iOS 27 redesign it only serves for navigation (and search):
- *  - a Liquid Glass tab bar (left) with the Listes / Tribus tabs
+ *  - a Liquid Glass tab bar (left) with the Listes / Tribus / Shopia tabs
  *  - a round Liquid Glass search button (right)
  *
  * The active tab is marked by a glass highlight that slides (with a droplet

@@ -1,7 +1,48 @@
-const { Group, User, GroupMembership, Notification } = require('../model');
+const { Group, User, GroupMembership, Notification, CONFIRMED_MEMBERSHIP_STATUSES } = require('../model');
 const { Op } = require('sequelize');
 
+// Public identity of a user: never expose the email nor the password hash.
+const PUBLIC_USER_ATTRIBUTES = ['id', 'username', 'firstname', 'lastname'];
+
 class GroupController {
+  /**
+   * Confirmed members of a tribe: users who accepted the invitation (MEMBER)
+   * or who administrate it (ADMIN, including the owner). Invited, requested
+   * and declined users are excluded.
+   * @param groupId the tribe
+   * @returns the memberships, each one with its public `user` identity
+   */
+  async getConfirmedMembers(groupId) {
+    return await GroupMembership.findAll({
+      where: {
+        groupId,
+        status: { [Op.in]: CONFIRMED_MEMBERSHIP_STATUSES }
+      },
+      include: [
+        {
+          model: User,
+          as: 'user',
+          attributes: PUBLIC_USER_ATTRIBUTES
+        }
+      ],
+      order: [['lastStatusChange', 'ASC']]
+    });
+  }
+
+  /**
+   * True if the user is a confirmed member (MEMBER or ADMIN) of the tribe.
+   */
+  async isConfirmedMember(groupId, userId) {
+    const membership = await GroupMembership.findOne({
+      where: {
+        groupId,
+        userId,
+        status: { [Op.in]: CONFIRMED_MEMBERSHIP_STATUSES }
+      }
+    });
+    return membership !== null;
+  }
+
   async createGroup(name, adminId) {
     const group = await Group.create({ name, adminId });
     await GroupMembership.create({
@@ -31,7 +72,7 @@ class GroupController {
       if (existing.status === 'REJECTED') {
         throw new Error('Your request to join this group was previously rejected.');
       }
-      if (existing.status === 'MEMBER') {
+      if (CONFIRMED_MEMBERSHIP_STATUSES.includes(existing.status)) {
         throw new Error('You are already a member of this group.');
       }
       if (existing.status === 'REQUESTED') {
@@ -92,11 +133,15 @@ class GroupController {
     });
   }
 
-  async getGroupMembers(groupId) {
-    return await GroupMembership.findAll({
-      where: { groupId },
-      include: [User]
-    });
+  /**
+   * Confirmed members of a tribe (see getConfirmedMembers). Only a confirmed
+   * member of the tribe is allowed to read them.
+   */
+  async getGroupMembers(groupId, userId) {
+    if (!(await this.isConfirmedMember(groupId, userId))) {
+      throw new Error('Only the members of this group can see its members.');
+    }
+    return await this.getConfirmedMembers(groupId);
   }
 
   async getGroupDetails(groupId, userId) {
@@ -123,7 +168,7 @@ class GroupController {
       include: [
         {
           model: User,
-          attributes: ['id', 'username', 'firstname', 'lastname'],
+          attributes: PUBLIC_USER_ATTRIBUTES,
           as: 'user'
         }
       ],
@@ -136,7 +181,9 @@ class GroupController {
     const invited = memberships.filter(m => m.status === 'INVITED');
     const declined = memberships.filter(m => m.status === 'REJECTED');
 
-    const confirmedMembers = memberships.filter(m => m.status === 'MEMBER' || m.status === 'ADMIN');
+    // Only the users who accepted (or own) the tribe are members: invited and
+    // declined users are not counted, and their lists are not part of the tribe.
+    const confirmedMembers = memberships.filter(m => CONFIRMED_MEMBERSHIP_STATUSES.includes(m.status));
     const confirmedUserIds = confirmedMembers.map(m => m.userId);
 
     // Get gift lists shared with this group
@@ -160,7 +207,8 @@ class GroupController {
       members: members.map(m => ({ ...m.user.get({ plain: true }), membershipId: m.id })),
       invited: invited.map(i => ({ ...i.user.get({ plain: true }), membershipId: i.id })),
       declined: declined.map(d => ({ ...d.user.get({ plain: true }), membershipId: d.id })),
-      totalMembers: memberships.length,
+      totalMembers: confirmedMembers.length,
+      totalInvitations: invited.length + declined.length,
       totalLists: totalLists,
       giftLists: groupLists
     };
@@ -370,10 +418,14 @@ class GroupController {
   }
 
   async notifyMembers(groupId, type, senderId = null) {
-    const group = await Group.findByPk(groupId, { include: [{ model: GroupMembership, where: { status: 'MEMBER' } }] });
+    const group = await Group.findByPk(groupId);
     if (!group) throw new Error('Group not found');
 
-    const notifications = await Promise.all(group.GroupMemberships.map(membership =>
+    const confirmedMemberships = await GroupMembership.findAll({
+      where: { groupId, status: { [Op.in]: CONFIRMED_MEMBERSHIP_STATUSES } }
+    });
+
+    const notifications = await Promise.all(confirmedMemberships.map(membership =>
       Notification.create({
         recipientId: membership.userId,
         senderId,
@@ -389,7 +441,7 @@ class GroupController {
   async viewPendingRequests(groupId) {
     return await GroupMembership.findAll({
       where: { groupId, status: 'REQUESTED' },
-      include: [User]
+      include: [{ model: User, as: 'user', attributes: PUBLIC_USER_ATTRIBUTES }]
     });
   }
 }

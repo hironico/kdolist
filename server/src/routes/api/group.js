@@ -1,6 +1,7 @@
 const express = require('express');
 const { authenticateJWT } = require('./auth');
 const groupController = require('../../controller/groupcontroller');
+const { CONFIRMED_MEMBERSHIP_STATUSES } = require('../../model');
 const logger = require('../../logger');
 
 const groupApi = express.Router();
@@ -116,12 +117,17 @@ groupApi.post('/:id/invite', authenticateJWT, async (req, res) => {
 });
 
 /**
- * Get members of a group
+ * Get the confirmed members (MEMBER or ADMIN) of a group.
+ * Invited, requested and declined users are not members and are not listed.
  */
 groupApi.get('/:id/members', authenticateJWT, async (req, res) => {
     try {
         const groupId = req.params.id;
-        const members = await groupController.getGroupMembers(groupId);
+        if (!(await groupController.isConfirmedMember(groupId, req.user.id))) {
+            res.status(403).send('Only the members of this group can see its members.');
+            return;
+        }
+        const members = await groupController.getGroupMembers(groupId, req.user.id);
         res.json(members);
     } catch (error) {
         logger.error(error);
@@ -279,7 +285,7 @@ groupApi.patch('/membership/:id/status', authenticateJWT, async (req, res) => {
         }
 
         // Prevent changing status of non-active members
-        if (membership.status !== 'MEMBER' && membership.status !== 'ADMIN') {
+        if (!CONFIRMED_MEMBERSHIP_STATUSES.includes(membership.status)) {
             return res.status(400).send('Can only change status of active members and admins');
         }
 

@@ -25,13 +25,14 @@ export const INDICATOR_INSET = 4;
 
 export const REDUCED_MOTION = '@media (prefers-reduced-motion: reduce)';
 
-export const NAV_ITEMS = ['lists', 'tribes'] as const;
+export const NAV_ITEMS = ['lists', 'tribes', 'shopia'] as const;
 export type NavItem = (typeof NAV_ITEMS)[number];
 export type ActiveNav = NavItem | 'none';
 
 export const NAV_PATH: Record<NavItem, string> = {
   lists: '/mylists',
   tribes: '/tribes',
+  shopia: '/shopia',
 };
 
 // The gift list contents screen is "inside" the Lists tab (like a pushed
@@ -39,6 +40,7 @@ export const NAV_PATH: Record<NavItem, string> = {
 export const detectActiveNav = (pathname: string): ActiveNav => {
   if (pathname.startsWith('/mylists') || pathname.startsWith('/listcontents')) return 'lists';
   if (pathname.startsWith('/tribes')) return 'tribes';
+  if (pathname.startsWith('/shopia')) return 'shopia';
   return 'none';
 };
 

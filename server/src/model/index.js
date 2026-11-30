@@ -32,5 +32,7 @@ module.exports = {
     Image,
     GroupAccess,
     Notification,
+    MEMBERSHIP_STATUSES: GroupMembership.MEMBERSHIP_STATUSES,
+    CONFIRMED_MEMBERSHIP_STATUSES: GroupMembership.CONFIRMED_MEMBERSHIP_STATUSES,
     sequelize
 };

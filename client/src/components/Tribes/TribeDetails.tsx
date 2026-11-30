@@ -16,7 +16,8 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import BoltIcon from '@mui/icons-material/Bolt';
 import SwipeableListItem from '@/components/SwipeableListItem/SwipeableListItem';
 import ConfirmAlert from '@/components/ConfirmAlert';
-import { TribeDetailsData } from './types';
+import { nestedListSx } from '@/components/styled';
+import { TribeDetailsData, UserWithMembership } from './types';
 
 interface TribeDetailsProps {
     tribeDetails: TribeDetailsData | null;
@@ -49,6 +50,11 @@ const statusChipSx = (color: string) => ({
     typography: 'caption',
     '& .MuiChip-label': { px: 1 },
 });
+
+// iOS inset grouped sections (same look as the tribes page): small uppercase
+// header above a rounded group that grows with its content (the parent scrolls).
+const sectionHeaderSx = { display: 'block', px: 2, mb: 0.5 } as const;
+const sectionListSx = { m: '0px', ...nestedListSx } as const;
 
 /**
  * TribeDetails component displays comprehensive information about a tribe
@@ -94,7 +100,11 @@ const TribeDetails: React.FC<TribeDetailsProps> = ({ tribeDetails, currentUserId
         );
     }
 
-    const { name, admins, members, invited, declined, totalMembers, totalLists, adminId } = tribeDetails;
+    const { name, admins, members, invited, declined, totalLists, adminId } = tribeDetails;
+    // Only confirmed members (admins + members) belong to the tribe: users who
+    // did not accept their invitation are listed apart, in the invitations section.
+    const totalMembers = admins.length + members.length;
+    const totalInvitations = invited.length + declined.length;
 
     // Check if current user is an admin (any admin, not just the owner)
     const isCurrentUserAdmin = admins.some(admin => admin.id === currentUserId);
@@ -108,6 +118,60 @@ const TribeDetails: React.FC<TribeDetailsProps> = ({ tribeDetails, currentUserId
             .toUpperCase()
             .slice(0, 2);
     };
+
+    // A regular (non admin) member. Admins can promote them.
+    const renderMember = (member: UserWithMembership) => (
+        <SwipeableListItem
+            key={`member-${member.id}`}
+            keyId={`member-${member.id}`}
+            icon={<PersonIcon />}
+            iconTint="success.main"
+            primaryText={`${member.firstname} ${member.lastname}`}
+            secondaryText={member.username}
+            rightContent={<Chip label="Membre" size="small" sx={statusChipSx(theme.palette.secondary.main)} />}
+            action1={
+                isCurrentUserAdmin && onChangeMembershipStatus && member.id !== adminId
+                    ? {
+                        icon: <BoltIcon />,
+                        color: 'warning' as const,
+                        ariaLabel: 'Promouvoir administrateur',
+                        onAction: () => handleRequestAdminChange(
+                            member.membershipId,
+                            `${member.firstname} ${member.lastname}`,
+                            'ADD_ADMIN'
+                        ),
+                    }
+                    : undefined
+            }
+        />
+    );
+
+    // A pending or declined invitation. Admins can delete it.
+    const renderInvitation = (invitation: UserWithMembership, kind: 'invited' | 'declined') => (
+        <SwipeableListItem
+            key={`${kind}-${invitation.membershipId}`}
+            keyId={`${kind}-${invitation.membershipId}`}
+            icon={<PersonIcon />}
+            iconTint={kind === 'invited' ? 'info.main' : theme.palette.secondary.main}
+            primaryText={`${invitation.firstname} ${invitation.lastname}`}
+            secondaryText={invitation.username}
+            rightContent={
+                kind === 'invited'
+                    ? <Chip label="Invité" size="small" sx={statusChipSx(theme.palette.info.main)} />
+                    : <Chip label="Refusé" size="small" sx={statusChipSx(theme.palette.error.main)} />
+            }
+            action1={
+                isCurrentUserAdmin && onDeleteInvitation
+                    ? {
+                        icon: <DeleteIcon />,
+                        color: 'error' as const,
+                        onAction: () => onDeleteInvitation(invitation.membershipId),
+                        ariaLabel: "Supprimer l'invitation",
+                    }
+                    : undefined
+            }
+        />
+    );
 
     return (
         // Fills the (non scrolling) sheet: the header and the stats keep their
@@ -160,21 +224,15 @@ const TribeDetails: React.FC<TribeDetailsProps> = ({ tribeDetails, currentUserId
                 <StatCounter icon={<ListAltIcon />} value={totalLists} label={`Liste${totalLists > 1 ? 's' : ''}`} />
             </Box>
 
-            {/* All members, as an inset grouped list with a section header */}
-            <Box sx={{ pt: 3, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-                <Typography variant="overline" color="text.secondary" component="h3" sx={{ display: 'block', flexShrink: 0, px: 2, mb: 0.5 }}>
+            {/* The only scrolling area of the sheet: it shrinks to the space
+                left under the header and the stats. It holds two inset grouped
+                sections: the confirmed members, then the invitations (users who
+                did not accept, so who are not members of the tribe). */}
+            <Box sx={{ pt: 3, flex: 1, minHeight: 0, overflowX: 'hidden', overflowY: 'auto' }}>
+                <Typography variant="overline" color="text.secondary" component="h3" sx={sectionHeaderSx}>
                     Membres ({totalMembers})
                 </Typography>
-                {/* The only scrolling area of the sheet: it shrinks to the space
-                    left under the header and the stats. */}
-                <List sx={{
-                    m: '0px',
-                    flex: '0 1 auto',
-                    minHeight: 0,
-                    maxHeight: 'none',
-                    overflowX: 'hidden',
-                    overflowY: 'auto',
-                }}>
+                <List sx={sectionListSx}>
                     {/* Admins First */}
                     {admins.map((admin) => (
                         <SwipeableListItem
@@ -202,79 +260,23 @@ const TribeDetails: React.FC<TribeDetailsProps> = ({ tribeDetails, currentUserId
                         />
                     ))}
 
-                    {/* Invited Members */}
-                    {invited.map((invitation) => (
-                        <SwipeableListItem
-                            key={`invited-${invitation.membershipId}`}
-                            keyId={`invited-${invitation.membershipId}`}
-                            icon={<PersonIcon />}
-                            iconTint="info.main"
-                            primaryText={`${invitation.firstname} ${invitation.lastname}`}
-                            secondaryText={invitation.username}
-                            rightContent={<Chip label="Invité" size="small" sx={statusChipSx(theme.palette.info.main)} />}
-                            action1={
-                                isCurrentUserAdmin && onDeleteInvitation
-                                    ? {
-                                        icon: <DeleteIcon />,
-                                        color: 'error' as const,
-                                        onAction: () => onDeleteInvitation(invitation.membershipId),
-                                        ariaLabel: "Supprimer l'invitation",
-                                    }
-                                    : undefined
-                            }
-                        />
-                    ))}
-
-                    {/* Declined Invitations */}
-                    {declined.map((invitation) => (
-                        <SwipeableListItem
-                            key={`declined-${invitation.membershipId}`}
-                            keyId={`declined-${invitation.membershipId}`}
-                            icon={<PersonIcon />}
-                            iconTint={theme.palette.secondary.main}
-                            primaryText={`${invitation.firstname} ${invitation.lastname}`}
-                            secondaryText={invitation.username}
-                            rightContent={<Chip label="Refusé" size="small" sx={statusChipSx(theme.palette.error.main)} />}
-                            action1={
-                                isCurrentUserAdmin && onDeleteInvitation
-                                    ? {
-                                        icon: <DeleteIcon />,
-                                        color: 'error' as const,
-                                        onAction: () => onDeleteInvitation(invitation.membershipId),
-                                        ariaLabel: "Supprimer l'invitation",
-                                    }
-                                    : undefined
-                            }
-                        />
-                    ))}
-
                     {/* Regular Members */}
-                    {members.map((member) => (
-                        <SwipeableListItem
-                            key={`member-${member.id}`}
-                            keyId={`member-${member.id}`}
-                            icon={<PersonIcon />}
-                            iconTint="success.main"
-                            primaryText={`${member.firstname} ${member.lastname}`}
-                            secondaryText={member.username}
-                            rightContent={<Chip label="Membre" size="small" sx={statusChipSx(theme.palette.secondary.main)} />}
-                            action1={
-                                isCurrentUserAdmin && onChangeMembershipStatus && member.id !== adminId
-                                    ? {
-                                        icon: <BoltIcon />,
-                                        color: 'warning' as const,
-                                        ariaLabel: 'Promouvoir administrateur',
-                                        onAction: () => handleRequestAdminChange(
-                                            member.membershipId,
-                                            `${member.firstname} ${member.lastname}`,
-                                            'ADD_ADMIN'
-                                        ),
-                                    }
-                                    : undefined
-                            }
-                        />
-                    ))}
+                    {members.map(renderMember)}
                 </List>
+
+                {/* Invitations: these users did not accept (yet), so they are
+                    NOT members of the tribe. Only admins can delete them. */}
+                {totalInvitations > 0 && (
+                    <>
+                        <Typography variant="overline" color="text.secondary" component="h3" sx={{ ...sectionHeaderSx, mt: 3 }}>
+                            Invitations ({totalInvitations})
+                        </Typography>
+                        <List sx={sectionListSx}>
+                            {invited.map((invitation) => renderInvitation(invitation, 'invited'))}
+                            {declined.map((invitation) => renderInvitation(invitation, 'declined'))}
+                        </List>
+                    </>
+                )}
             </Box>
 
             {/* Confirmation alert */}

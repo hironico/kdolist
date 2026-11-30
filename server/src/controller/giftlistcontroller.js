@@ -1,5 +1,5 @@
 const { DataTypes, where } = require('sequelize');
-const { GiftList, Gift, Group, GroupAccess, GroupMembership, Notification, Link, Image, User, sequelize } = require('../model');
+const { GiftList, Gift, Group, GroupAccess, GroupMembership, Notification, Link, Image, User, sequelize, CONFIRMED_MEMBERSHIP_STATUSES } = require('../model');
 const { Op } = require('sequelize');
 const logger = require('../logger');
 
@@ -275,7 +275,7 @@ class GiftListController {
       where: {
         userId,
         groupId: { [Op.in]: groupIds },
-        status: { [Op.in]: ['MEMBER', 'ADMIN'] }
+        status: { [Op.in]: CONFIRMED_MEMBERSHIP_STATUSES }
       }
     });
 

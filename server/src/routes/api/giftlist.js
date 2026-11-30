@@ -3,7 +3,7 @@ const { Op } = require('sequelize');
 
 const { authenticateJWT } = require('./auth');
 
-const { GiftList, Gift, User, GroupAccess } = require('../../model');
+const { GiftList, Gift, User, GroupAccess, CONFIRMED_MEMBERSHIP_STATUSES } = require('../../model');
 const logger = require('../../logger');
 const giftlistcontroller = require('../../controller/giftlistcontroller');
 
@@ -32,14 +32,14 @@ giftListApi.get('/', authenticateJWT, async (req, res) => {
 giftListApi.get('/all', authenticateJWT, async (req, res) => {
     const { Group, GroupMembership } = require('../../model');
 
-    // Get user's tribes (where they are admin or member, not invited)
+    // Get user's tribes (where they are admin or member, not invited / requested / declined)
     const userTribes = await Group.findAll({
         include: [{
             model: GroupMembership,
             where: {
                 userId: req.user.id,
                 status: {
-                    [Op.in]: ['MEMBER', 'ADMIN']
+                    [Op.in]: CONFIRMED_MEMBERSHIP_STATUSES
                 }
             }
         }],
@@ -53,7 +53,7 @@ giftListApi.get('/all', authenticateJWT, async (req, res) => {
             where: {
                 groupId: tribe.id,
                 status: {
-                    [Op.in]: ['MEMBER', 'ADMIN']
+                    [Op.in]: CONFIRMED_MEMBERSHIP_STATUSES
                 }
             },
             attributes: ['userId']

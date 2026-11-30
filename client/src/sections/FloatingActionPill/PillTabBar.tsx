@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Badge, Box, ButtonBase } from '@mui/material';
+import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import GroupIcon from '@mui/icons-material/Group';
 import ViewListIcon from '@mui/icons-material/ViewList';
 
@@ -22,10 +23,11 @@ import {
 
 const BAR_ICON_FONT_SIZE = 24;
 
-const TAB_LABEL: Record<NavItem, string> = { lists: 'Listes', tribes: 'Tribus' };
+const TAB_LABEL: Record<NavItem, string> = { lists: 'Listes', tribes: 'Tribus', shopia: 'Shopia' };
 const TAB_ARIA_LABEL: Record<NavItem, string> = {
   lists: 'aller aux listes',
   tribes: 'aller aux tribus',
+  shopia: "ouvrir Shopia, l'assistante shopping",
 };
 
 type PillTabBarProps = {
@@ -39,7 +41,7 @@ type PillTabBarProps = {
 };
 
 /**
- * Liquid Glass navigation tab bar (Listes / Tribus).
+ * Liquid Glass navigation tab bar (Listes / Tribus / Shopia).
  *
  * The active tab is marked by a glass highlight that slides to the new tab
  * with a droplet stretch, and is magnified while pressed. When `collapsed`,
@@ -67,14 +69,20 @@ const PillTabBar: React.FC<PillTabBarProps> = ({
     previousIndexRef.current = activeIndex;
   }, [activeIndex]);
 
-  const tabIcon = (item: NavItem) =>
-    item === 'lists' ? (
-      <ViewListIcon sx={{ fontSize: BAR_ICON_FONT_SIZE }} />
-    ) : (
-      <Badge badgeContent={pendingInvitationsCount} color="error">
-        <GroupIcon sx={{ fontSize: BAR_ICON_FONT_SIZE }} />
-      </Badge>
-    );
+  const tabIcon = (item: NavItem) => {
+    switch (item) {
+      case 'lists':
+        return <ViewListIcon sx={{ fontSize: BAR_ICON_FONT_SIZE }} />;
+      case 'tribes':
+        return (
+          <Badge badgeContent={pendingInvitationsCount} color="error">
+            <GroupIcon sx={{ fontSize: BAR_ICON_FONT_SIZE }} />
+          </Badge>
+        );
+      case 'shopia':
+        return <AutoAwesomeIcon sx={{ fontSize: BAR_ICON_FONT_SIZE }} />;
+    }
+  };
 
   // Inactive tabs use the same colour as the page title (text.primary) so they
   // don't look disabled; only the active tab's icon and label are tinted with
@@ -171,7 +179,7 @@ const PillTabBar: React.FC<PillTabBarProps> = ({
           [REDUCED_MOTION]: { transition: 'none' },
         }}
       >
-        {tabIcon(activeNav === 'tribes' ? 'tribes' : 'lists')}
+        {tabIcon(activeNav === 'none' ? 'lists' : activeNav)}
       </Box>
 
       {/* Tabs layer — fades out while the bar collapses. */}

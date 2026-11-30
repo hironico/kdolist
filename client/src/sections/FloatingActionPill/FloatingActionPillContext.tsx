@@ -35,9 +35,9 @@ export type PageActions = {
   /**
    * Override the auto-detected active navigation tab.
    * By default the pill highlights "lists" on /mylists and /listcontents and
-   * "tribes" on /tribes.
+   * "tribes" on /tribes and "shopia" on /shopia.
    */
-  activeNav?: 'lists' | 'tribes' | 'none';
+  activeNav?: 'lists' | 'tribes' | 'shopia' | 'none';
 };
 
 type FloatingActionPillContextValue = {

@@ -1,0 +1,1 @@
+export { ShopiaPage } from './ShopiaPage';
