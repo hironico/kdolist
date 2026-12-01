@@ -1,6 +1,5 @@
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
-import { Link } from 'react-router-dom';
 import { liquidGlassSx } from '@/theme/ios27';
 import LoginButton from './LoginButton';
 
@@ -33,9 +32,11 @@ export default function SignInCard() {
         sx={{ '& a': { color: 'primary.main', textDecoration: 'none', fontWeight: 600 } }}
       >
         Le compte hironico.net permet aussi d'utiliser{' '}
-        <Link to="/redirect?url=https://bkp.hironico.net&newTab=true">
+        {/* A real link: opened by the browser on the tap (a redirect page gets its
+            window.open blocked on mobile, the first tap did nothing). */}
+        <a href="https://bkp.hironico.net" target="_blank" rel="noopener noreferrer">
           Nico's Drive !
-        </Link>
+        </a>
       </Typography>
       <LoginButton text="Se connecter" variant="contained" />
     </Box>

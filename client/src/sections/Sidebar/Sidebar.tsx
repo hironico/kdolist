@@ -151,9 +151,13 @@ function Sidebar() {
 
         {/* GitHub link */}
         <ListItem disablePadding>
+          {/* A real link: opened by the browser on the tap (a redirect page gets its
+              window.open blocked on mobile, the first tap did nothing). */}
           <ListItemButton
-            component={Link}
-            to="/redirect?url=https://github.com/hironico/kdolist&newTab=true"
+            component="a"
+            href="https://github.com/hironico/kdolist"
+            target="_blank"
+            rel="noopener noreferrer"
             onClick={sidebarActions.close}
             sx={{ px: 1.5 }}
           >
