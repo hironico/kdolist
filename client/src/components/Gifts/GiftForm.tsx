@@ -15,8 +15,10 @@ import useNotifications from '@/store/notifications';
 import { iosRadius, photoOverlayButtonSx } from '@/theme/ios27';
 
 import { apiBaseUrl } from '@/config';
-import { useNavigate } from 'react-router-dom';
 import { useAuthenticatedApi } from '@/hooks/useAuthenticatedApi';
+
+/** True for the addresses that can be opened safely (never javascript:, data:...). */
+const isWebUrl = (url: string): boolean => /^https?:\/\//i.test(url.trim());
 
 interface GiftFormProps {
   gift: Gift;
@@ -45,7 +47,6 @@ const GiftForm: React.FC<GiftFormProps> = ({ gift, editable, open, onClose }) =>
   const appContext = useContext(LoginContext);
   const [, notificationsActions] = useNotifications();
 
-  const navigate = useNavigate();
 
   const api = useAuthenticatedApi();
 
@@ -376,10 +377,6 @@ const GiftForm: React.FC<GiftFormProps> = ({ gift, editable, open, onClose }) =>
     }
   };
 
-  const handleRedirect = (url: string) => {
-    navigate(`/redirect?url=${encodeURI(url)}&newTab=true`);
-  }
-
   const images: GiftImage[] = updatedGift.images.length === 0 ? defaultImages : updatedGift.images;
 
   // Force carousel to re-render when images change or camera state changes
@@ -504,19 +501,37 @@ const GiftForm: React.FC<GiftFormProps> = ({ gift, editable, open, onClose }) =>
       </Carousel>
 
       <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 2, mt: 2 }}>
-        {updatedGift.links?.map((link) => (
-          <Chip
-            key={link.id}
-            label={link.description}
-            onDelete={() => handleRemoveLink(link)}
-            onClick={() => handleRedirect(link.url)}
-            color='primary'
-            variant='filled'
-            sx={{
-              '&:hover': { opacity: 0.85 }
-            }}
-          />
-        ))}
+        {updatedGift.links?.map((link) => {
+          // A real link (<a target="_blank">) opened by the browser itself on the tap.
+          // Opening it from code (window.open after a navigation / a lazy loaded page)
+          // is blocked on mobile when it is not done right at the tap: the first tap
+          // did nothing and only the second one worked.
+          const linkProps = isWebUrl(link.url)
+            ? { component: 'a', href: link.url.trim(), target: '_blank', rel: 'noopener noreferrer', clickable: true }
+            : {};
+          return (
+            <Chip
+              key={link.id}
+              label={link.description}
+              // The delete icon is inside the link: do not open the page when deleting.
+              onDelete={
+                editable
+                  ? (event: React.MouseEvent<HTMLElement>) => {
+                      event.preventDefault();
+                      handleRemoveLink(link);
+                    }
+                  : undefined
+              }
+              color='primary'
+              variant='filled'
+              sx={{
+                '&:hover': { opacity: 0.85 },
+                textDecoration: 'none'
+              }}
+              {...linkProps}
+            />
+          );
+        })}
       </Box>
 
       <TextField

@@ -41,6 +41,9 @@ export interface TribeDetailsData {
     members: UserWithMembership[];
     invited: UserWithMembership[];
     declined: UserWithMembership[];
+    /** Confirmed members only (admins + members): invited / declined users are not members. */
     totalMembers: number;
+    /** Pending (invited) and declined invitations. */
+    totalInvitations?: number;
     totalLists: number;
 }

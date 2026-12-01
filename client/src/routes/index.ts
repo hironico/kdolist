@@ -7,6 +7,7 @@ import asyncComponentLoader from '@/utils/loader';
 import { Pages, Routes } from './types';
 import { Notifications } from '@mui/icons-material';
 import GroupIcon from '@mui/icons-material/Group';
+import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 
 const routes: Routes = {
   [Pages.MyLists]: {
@@ -21,6 +22,13 @@ const routes: Routes = {
     path: '/tribes',
     title: 'Tribus',
     icon: GroupIcon,
+    inSideBar: false,
+  },
+  [Pages.Shopia]: {
+    component: asyncComponentLoader(() => import('@/pages/ShopiaPage').then(m => ({ default: m.ShopiaPage }))),
+    path: '/shopia',
+    title: 'Shopia',
+    icon: AutoAwesomeIcon,
     inSideBar: false,
   },
   [Pages.PrivacyPage]: {

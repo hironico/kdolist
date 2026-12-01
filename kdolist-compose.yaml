@@ -2,7 +2,7 @@ services:
   kdolist:
     container_name: hironico-kdolist
     hostname: hironico-kdolist
-    image: docker.io/hironico/kdolist:1.5.2
+    image: docker.io/hironico/kdolist:1.14.0-dev
     restart: always    
     volumes:
       - ./server/ssl_cert.pem:/app/server/ssl_cert.pem
@@ -12,8 +12,24 @@ services:
       - "2020:3000"
     networks:
       - hironico-network
-      
-        
+    depends_on:
+      - searxng
+
+  # Web search engine used by the Shopia shopping assistant.
+  # Not exposed outside the network: set SHOPIA_SEARXNG_URL=http://hironico-searxng:8080
+  # in server/.env.docker. Change the secret_key in ./searxng/settings.yml first.
+  searxng:
+    container_name: hironico-searxng
+    hostname: hironico-searxng
+    image: docker.io/searxng/searxng:latest
+    restart: always
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      - SEARXNG_BASE_URL=http://hironico-searxng:8080/
+    networks:
+      - hironico-network
+
 networks:
   hironico-network:
     name: hironico-network

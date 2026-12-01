@@ -26,6 +26,19 @@ const PrivacyPolicy = () => {
       </Typography>
 
       <Typography variant="h5" sx={{ fontWeight: 600 }} gutterBottom>
+        Shopia, l&apos;assistante shopping
+      </Typography>
+      <Typography variant="body1" gutterBottom>
+        Quand vous posez une question à Shopia, votre message, les prénoms et noms des membres de
+        vos tribus et le contenu de leurs listes de cadeaux (noms, descriptions et liens des
+        cadeaux, cadeaux déjà réservés sans indiquer par qui) sont envoyés à un service
+        d&apos;intelligence artificielle tiers pour préparer la réponse. Les adresses email ne sont
+        jamais envoyées, et la réservation des cadeaux de vos propres listes reste une surprise.
+        Shopia peut aussi effectuer des recherches sur le web à partir de votre question. La
+        conversation n&apos;est pas enregistrée sur nos serveurs.
+      </Typography>
+
+      <Typography variant="h5" sx={{ fontWeight: 600 }} gutterBottom>
         Protection des informations
       </Typography>
 

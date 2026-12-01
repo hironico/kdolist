@@ -8,6 +8,7 @@ enum Pages {
   LoginPage,
   MyLists,
   Tribes,
+  Shopia,
   CheckUpdates,
   PrivacyPage,
   ListContentsPage,

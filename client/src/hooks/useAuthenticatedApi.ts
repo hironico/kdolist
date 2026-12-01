@@ -1,4 +1,4 @@
-import { useContext, useCallback } from 'react';
+import { useContext, useCallback, useMemo } from 'react';
 import { LoginContext } from '@/LoginContext';
 import {
   authenticatedGet,
@@ -49,11 +49,18 @@ export function useAuthenticatedApi() {
     [jwt]
   );
 
-  return {
-    get,
-    post,
-    put,
-    patch,
-    delete: del,
-  };
+  // The returned object must keep the same identity between renders (it only
+  // changes with the JWT): components use `api` as an effect dependency, and a
+  // new object on each render would re-run those effects after every state
+  // update (endless request loops).
+  return useMemo(
+    () => ({
+      get,
+      post,
+      put,
+      patch,
+      delete: del,
+    }),
+    [get, post, put, patch, del]
+  );
 }

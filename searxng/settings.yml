@@ -1,0 +1,25 @@
+# SearXNG settings for the Shopia shopping assistant of KDO list.
+# Only the settings that differ from the SearXNG defaults are listed here.
+# See https://docs.searxng.org/admin/settings/index.html
+use_default_settings: true
+
+general:
+  instance_name: "KDO list search"
+
+search:
+  safe_search: 1
+  default_lang: "fr"
+  # Shopia calls /search?format=json: the json format MUST be enabled,
+  # otherwise SearXNG answers 403 Forbidden.
+  formats:
+    - html
+    - json
+
+server:
+  # CHANGE THIS: generate one with `openssl rand -hex 32`
+  # (or set the SEARXNG_SECRET environment variable, which overrides it).
+  secret_key: "change-me-with-openssl-rand-hex-32"
+  # Only KDO list (server to server) uses this instance: no rate limiter / bot
+  # detection needed (it would block the server, which always has the same IP).
+  limiter: false
+  image_proxy: false
