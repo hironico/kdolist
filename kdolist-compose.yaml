@@ -2,7 +2,7 @@ services:
   kdolist:
     container_name: hironico-kdolist
     hostname: hironico-kdolist
-    image: docker.io/hironico/kdolist:1.5.2
+    image: docker.io/hironico/kdolist:1.14.0-dev
     restart: always    
     volumes:
       - ./server/ssl_cert.pem:/app/server/ssl_cert.pem
