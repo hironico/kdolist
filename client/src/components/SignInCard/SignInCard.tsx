@@ -31,11 +31,11 @@ export default function SignInCard() {
         // Links in the iOS accent colour (the browser default blue is unreadable in dark mode).
         sx={{ '& a': { color: 'primary.main', textDecoration: 'none', fontWeight: 600 } }}
       >
-        Le compte hironico.net permet aussi d'utiliser{' '}
+        Le compte hironico.net permet aussi d&apos;utiliser{' '}
         {/* A real link: opened by the browser on the tap (a redirect page gets its
             window.open blocked on mobile, the first tap did nothing). */}
         <a href="https://bkp.hironico.net" target="_blank" rel="noopener noreferrer">
-          Nico's Drive !
+          Nico&apos;s Drive !
         </a>
       </Typography>
       <LoginButton text="Se connecter" variant="contained" />

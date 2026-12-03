@@ -68,7 +68,7 @@ const GiftForm: React.FC<GiftFormProps> = ({ gift, editable, open, onClose }) =>
       },
       message: message,
     });
-  }, []);
+  }, [notificationsActions]);
 
   const handleSaveGift = async (giftToSave: Gift, closeDialog: boolean) => {
     if (!appContext.giftList || !editable || isSaving) {
