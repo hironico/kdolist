@@ -1,6 +1,7 @@
 const { Op } = require('sequelize');
-const { Group, GroupMembership, GiftList, Gift, User, CONFIRMED_MEMBERSHIP_STATUSES } = require('../model');
+const { Group, GroupMembership, GiftList, Gift, Link, User, CONFIRMED_MEMBERSHIP_STATUSES } = require('../model');
 const logger = require('../logger');
+const { readLink } = require('./shopiaLinkReader');
 
 /**
  * Shopia: the shopping assistant of KDO list.
@@ -9,6 +10,8 @@ const logger = require('../logger');
  *  - a system prompt with the gift lists of the confirmed members of the
  *    user's tribes (public identities only, never the emails),
  *  - the conversation sent by the client (user / assistant messages only),
+ *  - a `read_gift_link` tool that reads the web page linked to a gift (the
+ *    model names a gift number, the addresses stay on the server),
  *  - a `web_search` tool backed by a SearXNG instance, so the model can look
  *    for real products, prices and shops.
  *
@@ -19,9 +22,11 @@ const PUBLIC_USER_ATTRIBUTES = ['id', 'username', 'firstname', 'lastname'];
 
 // All the lists the user can access are sent with EVERY request (so that the
 // model never answers from a partial view), as compactly as possible: one line
-// per list, no links (39% of the size for little value: Shopia searches the web
-// itself), short names and descriptions. The same text is sent at each request
-// of a conversation so that providers can cache it (prompt caching).
+// per list, short names and descriptions. The addresses of the gift links are NOT
+// in the context (39% of its size): a gift that has links only carries a short
+// number (🔗12) and the model reads the pages with the read_gift_link tool. The
+// same text is sent at each request of a conversation so that providers can
+// cache it (prompt caching).
 const MAX_GIFT_NAME_CHARS = 60;
 const MAX_DESCRIPTION_CHARS = 60;
 const MAX_LIST_NAME_CHARS = 40;
@@ -44,6 +49,8 @@ const MAX_SEARCH_SNIPPET_CHARS = 250;
 const MAX_TOOL_USE_RETRIES = 1;
 const REASONING_EFFORTS = ['low', 'medium', 'high'];
 const MAX_RETURNED_SOURCES = 6;
+// A gift is read through at most this number of its links per call.
+const MAX_LINKS_READ_PER_GIFT = 2;
 
 /** Error with the HTTP status to send back to the client. */
 class ShopiaError extends Error {
@@ -83,6 +90,11 @@ const getConfig = () => {
     maxSearchResults: Math.min(Math.max(intFromEnv('SHOPIA_SEARCH_MAX_RESULTS', 4), 1), 10),
     maxToolRounds: intFromEnv('SHOPIA_MAX_TOOL_ROUNDS', 2),
     maxContextChars: intFromEnv('SHOPIA_MAX_CONTEXT_CHARS', 12000),
+    // Reading of the pages linked to the gifts (read_gift_link tool)
+    linkReaderEnabled: process.env.SHOPIA_LINK_READER_ENABLED !== 'false',
+    linkReaderTimeoutMs: Math.max(intFromEnv('SHOPIA_LINK_READER_TIMEOUT_MS', 10000), 1000),
+    linkReaderMaxChars: Math.max(intFromEnv('SHOPIA_LINK_READER_MAX_CHARS', 1500), 300),
+    linkReaderMaxPerQuestion: intFromEnv('SHOPIA_LINK_READER_MAX_PER_QUESTION', 4),
     // Which gifts come with their description in the context: all, favorites (default) or none.
     contextDescriptions: CONTEXT_DESCRIPTIONS.includes(contextDescriptions) ? contextDescriptions : 'favorites',
   };
@@ -141,6 +153,25 @@ const WEB_SEARCH_TOOL = {
   },
 };
 
+const READ_GIFT_LINK_TOOL = {
+  type: 'function',
+  function: {
+    name: 'read_gift_link',
+    description:
+      "Lit la page web du lien d'un cadeau (repéré par #N dans les données) et renvoie ce qu'elle dit du produit : " +
+      'nom, marque, prix, disponibilité, description. À utiliser en premier pour toute question sur un cadeau qui a un #N ' +
+      '(prix, disponibilité, détails, où l\'acheter, alternatives). Si la page est illisible, le résultat le dit : ' +
+      'fais alors un web_search.',
+    parameters: {
+      type: 'object',
+      properties: {
+        gift: { type: 'integer', description: 'Le numéro N du cadeau (#N dans les données).' },
+      },
+      required: ['gift'],
+    },
+  },
+};
+
 class ShopiaController {
   /** Public status, used by the client to know whether Shopia can be used. */
   getStatus() {
@@ -180,23 +211,95 @@ class ShopiaController {
     const me = await User.findByPk(userId, { attributes: PUBLIC_USER_ATTRIBUTES });
     if (me) usersById.set(userId, me.get({ plain: true }));
 
-    // Links are not loaded: they are not sent to the model (see MAX_* above).
+    // The addresses of the links stay on the server (see read_gift_link): the
+    // model only gets a number for the gifts that have links.
     const lists = await GiftList.findAll({
       where: { ownerId: { [Op.in]: Array.from(usersById.keys()) } },
-      include: [{ model: Gift, attributes: ['id', 'name', 'description', 'isFavorite', 'isHidden', 'selectedById', 'createdAt'] }],
+      include: [
+        {
+          model: Gift,
+          attributes: ['id', 'name', 'description', 'isFavorite', 'isHidden', 'selectedById', 'createdAt'],
+          include: [{ model: Link, attributes: ['id', 'url', 'description', 'createdAt'] }],
+        },
+      ],
     });
 
     return { me: usersById.get(userId), tribes, usersById, lists };
   }
+
+  /** Lists of a member in a stable order (the context must be identical from one request to the next). */
+  sortedLists(lists) {
+    return [...lists].sort(
+      (a, b) => String(a.name).localeCompare(String(b.name), 'fr') || String(a.id).localeCompare(String(b.id)),
+    );
+  }
+
+  /**
+   * Gifts of a list in a stable order: favourites first, then the oldest first.
+   * Hidden gifts are never shown to the owner of the list.
+   */
+  sortedGifts(list, isMyList) {
+    return (list.gifts || [])
+      .filter((g) => !(isMyList && g.isHidden))
+      .sort(
+        (a, b) =>
+          Number(b.isFavorite) - Number(a.isFavorite) ||
+          new Date(a.createdAt) - new Date(b.createdAt) ||
+          String(a.id).localeCompare(String(b.id)),
+      );
+  }
+
+  /** Addresses of the links of a gift: http(s) only, without duplicates, at most MAX_LINKS_READ_PER_GIFT. */
+  giftLinkUrls(gift) {
+    const urls = [];
+    [...(gift.links || [])]
+      .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt) || String(a.id).localeCompare(String(b.id)))
+      .forEach((link) => {
+        const url = String(link.url || '').trim();
+        if (/^https?:\/\//i.test(url) && !urls.includes(url)) urls.push(url);
+      });
+    return urls.slice(0, MAX_LINKS_READ_PER_GIFT);
+  }
+
+  /**
+   * Numbers the gifts that have links (#1, #2...) in the order of the context.
+   * The model only sees the numbers: the addresses stay on the server and the
+   * read_gift_link tool can only open the links of these gifts (the gifts the
+   * user can see), never an address given by the model.
+   * @returns { byGiftId: Map(giftId -> n), byNumber: Map(n -> { name, urls }) }
+   */
+  indexGiftLinks(userId, data) {
+    const byGiftId = new Map();
+    const byNumber = new Map();
+    const listsByOwner = new Map();
+    data.lists.forEach((list) => listsByOwner.set(list.ownerId, [...(listsByOwner.get(list.ownerId) || []), list]));
+
+    this.orderedMembers(userId, data).forEach(({ user }) => {
+      const isMe = user.id === userId;
+      this.sortedLists(listsByOwner.get(user.id) || []).forEach((list) => {
+        this.sortedGifts(list, isMe).forEach((gift) => {
+          const urls = this.giftLinkUrls(gift);
+          if (urls.length === 0) return;
+          const number = byNumber.size + 1;
+          byGiftId.set(gift.id, number);
+          byNumber.set(number, { name: safeText(withoutUrls(gift.name), MAX_GIFT_NAME_CHARS) || '(sans nom)', urls });
+        });
+      });
+    });
+    return { byGiftId, byNumber };
+  }
+
   /**
    * One gift as one short item: name, ★ when it is a favourite, ✓ when somebody
    * reserved it (never for the lists of the user: the reservations of his own
-   * gifts are a surprise) and, depending on the level, a short description.
+   * gifts are a surprise), #N when it has links (see indexGiftLinks) and,
+   * depending on the level, a short description.
    */
-  describeGift(gift, isMyList, withDescription) {
+  describeGift(gift, isMyList, withDescription, linkNumber) {
     let item = safeText(withoutUrls(gift.name), MAX_GIFT_NAME_CHARS) || '(sans nom)';
     if (gift.isFavorite) item += '★';
     if (!isMyList && gift.selectedById) item += '✓';
+    if (linkNumber) item += `#${linkNumber}`;
     if (withDescription) {
       const description = safeText(withoutUrls(gift.description), MAX_DESCRIPTION_CHARS);
       if (description) item += ` (${description})`;
@@ -209,21 +312,18 @@ class ShopiaController {
    * stable (favourites first, then the oldest gifts first) so that the context
    * is identical from one request to the next. Returns null for an empty list.
    */
-  describeList(list, isMyList, level) {
-    const gifts = (list.gifts || [])
-      // hidden gifts are never shown to the owner of the list
-      .filter((g) => !(isMyList && g.isHidden))
-      .sort(
-        (a, b) =>
-          Number(b.isFavorite) - Number(a.isFavorite) ||
-          new Date(a.createdAt) - new Date(b.createdAt) ||
-          String(a.id).localeCompare(String(b.id)),
-      );
+  describeList(list, isMyList, level, linkNumbers = new Map()) {
+    const gifts = this.sortedGifts(list, isMyList);
     if (gifts.length === 0) return null;
 
     const shown = gifts.slice(0, level.maxGifts);
     const items = shown.map((g) =>
-      this.describeGift(g, isMyList, level.descriptions === 'all' || (level.descriptions === 'favorites' && g.isFavorite)),
+      this.describeGift(
+        g,
+        isMyList,
+        level.descriptions === 'all' || (level.descriptions === 'favorites' && g.isFavorite),
+        linkNumbers.get(g.id),
+      ),
     );
     if (gifts.length > shown.length) items.push(`+${gifts.length - shown.length}`);
     return `- ${safeText(list.name, MAX_LIST_NAME_CHARS) || '(sans nom)'} : ${items.join('|')}`;
@@ -253,7 +353,7 @@ class ShopiaController {
   }
 
   /** The context text for one shrink level (see SHRINK_LEVELS). */
-  renderContext(userId, data, level) {
+  renderContext(userId, data, level, linkNumbers = new Map()) {
     const members = this.orderedMembers(userId, data);
     const listsByOwner = new Map();
     data.lists.forEach((list) => {
@@ -273,10 +373,9 @@ class ShopiaController {
     members.forEach(({ user, name, tribes }) => {
       const isMe = user.id === userId;
       const tags = `${isMe ? ' (utilisateur)' : ''}${tribes.length > 0 ? ` [${tribes.map((n) => `T${n}`).join(',')}]` : ''}`;
-      const sortedLists = [...(listsByOwner.get(user.id) || [])].sort(
-        (a, b) => String(a.name).localeCompare(String(b.name), 'fr') || String(a.id).localeCompare(String(b.id)),
-      );
-      const described = sortedLists.map((list) => this.describeList(list, isMe, level)).filter(Boolean);
+      const described = this.sortedLists(listsByOwner.get(user.id) || [])
+        .map((list) => this.describeList(list, isMe, level, linkNumbers))
+        .filter(Boolean);
       if (described.length === 0) {
         withoutGifts.push(`${name}${isMe ? ' (utilisateur)' : ''}`);
         return;
@@ -296,23 +395,28 @@ class ShopiaController {
    * as possible, and shortened step by step (SHRINK_LEVELS) when it is over
    * SHOPIA_MAX_CONTEXT_CHARS, without ever dropping a member or a list.
    * @param userId the authenticated user
-   * @returns { context, level, shortened } the text, the shrink level used and
-   * whether it had to be shortened more than the configured descriptions mode
+   * @returns { context, level, shortened, linkIndex } the text, the shrink level
+   * used, whether it had to be shortened more than the configured descriptions
+   * mode, and the numbers of the gifts that have links (see indexGiftLinks)
    */
   async buildContext(userId) {
     const config = getConfig();
     const data = await this.collectTribesData(userId);
+    // Without the link reader the gifts carry no #N marker (nothing could use it).
+    const linkIndex = config.linkReaderEnabled
+      ? this.indexGiftLinks(userId, data)
+      : { byGiftId: new Map(), byNumber: new Map() };
 
     const startLevel = SHRINK_LEVELS.findIndex(
       (l) => l.descriptions === config.contextDescriptions && l.maxGifts === Infinity,
     );
     let level = startLevel;
-    let context = this.renderContext(userId, data, SHRINK_LEVELS[level]);
+    let context = this.renderContext(userId, data, SHRINK_LEVELS[level], linkIndex.byGiftId);
     while (context.length > config.maxContextChars && level < SHRINK_LEVELS.length - 1) {
       level++;
-      context = this.renderContext(userId, data, SHRINK_LEVELS[level]);
+      context = this.renderContext(userId, data, SHRINK_LEVELS[level], linkIndex.byGiftId);
     }
-    return { context, level, shortened: level > startLevel };
+    return { context, level, shortened: level > startLevel, linkIndex };
   }
 
   /**
@@ -321,8 +425,9 @@ class ShopiaController {
    * can cache this beginning of the request (prompt caching).
    * @param context the KDO list data (see buildContext)
    * @param webSearchEnabled whether the web_search tool is available
+   * @param linkReaderEnabled whether the read_gift_link tool is available
    */
-  buildSystemPrompt(context, webSearchEnabled) {
+  buildSystemPrompt(context, webSearchEnabled, linkReaderEnabled = false) {
     const today = new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
     return [
       "Tu es Shopia, l'assistante shopping de KDO list (listes de cadeaux partagées entre les membres d'une « tribu »).",
@@ -330,7 +435,11 @@ class ShopiaController {
         `${today}.`,
       'Règles :',
       "- Réponds dans la langue de l'utilisateur (français par défaut), de façon chaleureuse, concise et concrète.",
-      '- Les données ci-dessous donnent TOUTES les listes accessibles à l\'utilisateur : utilise-les pour toute question, y compris sur une autre personne que celle de la question précédente. ★ = favori, ✓ = déjà réservé par quelqu\'un (ne le propose pas), « +N » = N cadeaux non affichés.',
+      '- Les données ci-dessous donnent TOUTES les listes accessibles à l\'utilisateur : utilise-les pour toute question, y compris sur une autre personne que celle de la question précédente. ★ = favori, ✓ = déjà réservé par quelqu\'un (ne le propose pas), « +N » = N cadeaux non affichés' +
+        (linkReaderEnabled ? ', #N = ce cadeau a un lien vers une page web (outil read_gift_link).' : '.'),
+      linkReaderEnabled
+        ? "- Pour une question sur un cadeau marqué #N (prix, disponibilité, détails, où l'acheter, alternatives), appelle d'abord read_gift_link avec son numéro, puis réponds avec ce que dit la page. Si le résultat indique que la page est illisible, fais un web_search avec le nom du cadeau et le site. Précise la date de relevé des prix."
+        : null,
       "- Ne propose pas un cadeau déjà présent dans la liste de la personne concernée.",
       "- Les réservations des listes de l'utilisateur lui-même sont une surprise : tu ne les connais pas, ne les devine pas.",
       webSearchEnabled
@@ -341,7 +450,9 @@ class ShopiaController {
       '=== Données ===',
       context,
       '=== Fin ===',
-    ].join('\n');
+    ]
+      .filter((line) => line !== null)
+      .join('\n');
   }
 
   /**
@@ -485,9 +596,11 @@ class ShopiaController {
    * @returns { content, sources, note }: the content for the model (tool message),
    * the sources found and the same results as plain text (see chat: last round)
    */
-  async runToolCall(toolCall) {
-    if (toolCall?.function?.name !== 'web_search') {
-      return { content: JSON.stringify({ error: `Outil inconnu: ${toolCall?.function?.name}` }), sources: [], note: '' };
+  async runToolCall(toolCall, state = {}) {
+    const name = toolCall?.function?.name;
+    if (name === 'read_gift_link') return this.runReadGiftLink(toolCall, state);
+    if (name !== 'web_search') {
+      return { content: JSON.stringify({ error: `Outil inconnu: ${name}` }), sources: [], note: '' };
     }
     let query = '';
     try {
@@ -517,6 +630,53 @@ class ShopiaController {
   }
 
   /**
+   * read_gift_link: reads the page behind the link(s) of a gift of the context.
+   * The model gives a gift NUMBER; the addresses come from the server's own index
+   * (state.linkIndex), so only the links of the gifts the user can see are opened.
+   * state.linksRead counts the pages read for the current question.
+   */
+  async runReadGiftLink(toolCall, state) {
+    const config = getConfig();
+    const failure = (error) => ({ content: JSON.stringify({ error }), sources: [], note: `Lecture de lien : ${error}` });
+
+    let number = NaN;
+    try {
+      number = parseInt(JSON.parse(toolCall.function.arguments || '{}').gift, 10);
+    } catch (_error) {
+      number = NaN;
+    }
+    const entry = state.linkIndex?.byNumber.get(number);
+    if (!entry) return failure("Numéro de cadeau inconnu : utilise un numéro #N présent dans les données.");
+
+    const results = [];
+    for (const url of entry.urls) {
+      if ((state.linksRead || 0) >= config.linkReaderMaxPerQuestion) {
+        if (results.length === 0) return failure('Trop de pages lues pour cette question : réponds avec ce que tu as.');
+        break;
+      }
+      state.linksRead = (state.linksRead || 0) + 1;
+      logger.debug(`Shopia: reading the link of gift #${number}`);
+      results.push({ url, ...(await readLink(url, { timeoutMs: config.linkReaderTimeoutMs, maxChars: config.linkReaderMaxChars })) });
+      if (results[results.length - 1].ok) break; // one readable page is enough
+    }
+
+    const readable = results.filter((r) => r.ok);
+    const text = readable.length > 0
+      ? readable.map((r) => r.summary).join('\n\n')
+      : results.map((r) => r.hint).filter(Boolean).join(' ');
+    return {
+      content: JSON.stringify(
+        readable.length > 0
+          ? { gift: entry.name, pages: readable.map((r) => ({ site: r.host, summary: r.summary })) }
+          : { gift: entry.name, unreadable: true, hint: text },
+      ),
+      // the page of the gift is a source of the answer
+      sources: readable.map((r) => ({ title: `${entry.name} (${r.host})`, url: r.url })),
+      note: `Lien du cadeau « ${entry.name} » :\n${text}`,
+    };
+  }
+
+  /**
    * Answer the conversation of the user.
    * @param userId the authenticated user
    * @param messages the conversation ({ role: 'user' | 'assistant', content }) already validated by the route
@@ -527,20 +687,24 @@ class ShopiaController {
     if (!config.enabled) throw new ShopiaError("Shopia n'est pas activée sur ce serveur.", 503);
 
     const webSearchEnabled = config.searxngUrl !== '';
-    const { context, level, shortened } = await this.buildContext(userId);
+    const { context, level, shortened, linkIndex } = await this.buildContext(userId);
+    const linkReaderEnabled = config.linkReaderEnabled && linkIndex.byNumber.size > 0;
     logger.debug(
       `Shopia: context of ${context.length} chars for user ${userId}` +
-        (shortened ? ` (shortened, level ${level}: SHOPIA_MAX_CONTEXT_CHARS=${config.maxContextChars})` : ''),
+        (shortened ? ` (shortened, level ${level}: SHOPIA_MAX_CONTEXT_CHARS=${config.maxContextChars})` : '') +
+        `, ${linkIndex.byNumber.size} gift(s) with links`,
     );
     const conversation = [
-      { role: 'system', content: this.buildSystemPrompt(context, webSearchEnabled) },
+      { role: 'system', content: this.buildSystemPrompt(context, webSearchEnabled, linkReaderEnabled) },
       ...messages,
     ];
-    const tools = webSearchEnabled ? [WEB_SEARCH_TOOL] : [];
+    const tools = [...(linkReaderEnabled ? [READ_GIFT_LINK_TOOL] : []), ...(webSearchEnabled ? [WEB_SEARCH_TOOL] : [])];
+    const toolState = { linkIndex, linksRead: 0 };
     const sources = [];
     const searchNotes = [];
 
-    // Phase 1: the model may search the web, up to SHOPIA_MAX_TOOL_ROUNDS times.
+    // Phase 1: the model may read the gift links and search the web, up to
+    // SHOPIA_MAX_TOOL_ROUNDS rounds (several tool calls can be made in one round).
     for (let round = 0; round < config.maxToolRounds && tools.length > 0; round++) {
       let result;
       try {
@@ -556,7 +720,7 @@ class ShopiaController {
 
       conversation.push({ role: 'assistant', content: message.content || null, tool_calls: toolCalls });
       for (const toolCall of toolCalls) {
-        const { content, sources: found, note } = await this.runToolCall(toolCall);
+        const { content, sources: found, note } = await this.runToolCall(toolCall, toolState);
         sources.push(...found);
         if (note) searchNotes.push(note);
         conversation.push({ role: 'tool', tool_call_id: toolCall.id, content });
@@ -574,7 +738,7 @@ class ShopiaController {
       if (!error.toolUseFailed || sources.length === 0) throw error;
       const found = this.usedSources(sources, '');
       return {
-        reply: `Je n'ai pas réussi à rédiger ma réponse, mais voici ce que j'ai trouvé sur le web :\n${found.map((s) => `- ${s.title} : ${s.url}`).join('\n')}`,
+        reply: `Je n'ai pas réussi à rédiger ma réponse, mais voici les pages que j'ai trouvées :\n${found.map((s) => `- ${s.title} : ${s.url}`).join('\n')}`,
         sources: found,
       };
     }
@@ -590,7 +754,7 @@ class ShopiaController {
     if (searchNotes.length === 0) return final;
 
     const note =
-      '\n\n[Résultats de tes recherches web]\n' +
+      '\n\n[Résultats de tes recherches web et de la lecture des liens des cadeaux]\n' +
       `${searchNotes.join('\n\n')}\n` +
       '[Fin des résultats] Tu ne peux plus faire de recherche : réponds maintenant à ma demande avec ces résultats, ' +
       "en citant les URL complètes. N'invente aucun lien ni prix.";
