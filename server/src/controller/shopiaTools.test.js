@@ -157,13 +157,15 @@ test('at most SHOPIA_LINK_READER_MAX_PER_QUESTION pages are read for one questio
   }
 });
 
-test('with the link reader disabled: no tool, no #N, no instruction', async () => {
+test('with the link reader disabled: no tool, no #N marker, no link instruction', async () => {
   process.env.SHOPIA_LINK_READER_ENABLED = 'false';
   try {
     script = [() => answer('ok')];
     await ask();
     assert.strictEqual(llmRequests[0].tools, undefined);
-    assert.doesNotMatch(llmRequests[0].messages[0].content, /read_gift_link|#\d/);
+    const system = llmRequests[0].messages[0].content;
+    assert.doesNotMatch(system.split('=== Données ===')[1], /#\d/);
+    assert.doesNotMatch(system.split('Compétences')[0], /read_gift_link|member_gifts/);
   } finally {
     process.env.SHOPIA_LINK_READER_ENABLED = 'true';
   }

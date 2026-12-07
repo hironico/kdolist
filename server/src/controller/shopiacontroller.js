@@ -2,6 +2,10 @@ const { Op } = require('sequelize');
 const { Group, GroupMembership, GiftList, Gift, Link, User, CONFIRMED_MEMBERSHIP_STATUSES } = require('../model');
 const logger = require('../logger');
 const { readLink } = require('./shopiaLinkReader');
+const { resolveMentionedMembers, findNamedMembers, mentionsPrice, priceOrder } = require('./shopiaMembers');
+const { buildMemberReport, formatMemberReport, MAX_LINKS_PER_GIFT } = require('./shopiaMemberGifts');
+const { pricesInText } = require('./shopiaPrice');
+const { getSkills, skillsPrompt } = require('./shopiaSkills');
 
 /**
  * Shopia: the shopping assistant of KDO list.
@@ -50,7 +54,11 @@ const MAX_TOOL_USE_RETRIES = 1;
 const REASONING_EFFORTS = ['low', 'medium', 'high'];
 const MAX_RETURNED_SOURCES = 6;
 // A gift is read through at most this number of its links per call.
-const MAX_LINKS_READ_PER_GIFT = 2;
+const MAX_LINKS_READ_PER_GIFT = MAX_LINKS_PER_GIFT;
+const PREFETCH_MODES = ['members', 'off'];
+const PREFETCH_READ_LINKS = ['always', 'price', 'never'];
+// Marker of what the server read before calling the model (see the skills and the prompt).
+const PREFETCH_MARKER = '[Données lues par le serveur avant ta réponse]';
 
 /** Error with the HTTP status to send back to the client. */
 class ShopiaError extends Error {
@@ -72,6 +80,8 @@ const getConfig = () => {
   const temperature = parseFloat(process.env.SHOPIA_LLM_TEMPERATURE);
   const reasoningEffort = (process.env.SHOPIA_LLM_REASONING_EFFORT || '').trim().toLowerCase();
   const contextDescriptions = (process.env.SHOPIA_CONTEXT_DESCRIPTIONS || '').trim().toLowerCase();
+  const prefetch = (process.env.SHOPIA_PREFETCH || '').trim().toLowerCase();
+  const prefetchReadLinks = (process.env.SHOPIA_PREFETCH_READ_LINKS || '').trim().toLowerCase();
   return {
     enabled: process.env.SHOPIA_ENABLED === 'true' && baseUrl !== '' && model !== '',
     baseUrl,
@@ -95,6 +105,16 @@ const getConfig = () => {
     linkReaderTimeoutMs: Math.max(intFromEnv('SHOPIA_LINK_READER_TIMEOUT_MS', 10000), 1000),
     linkReaderMaxChars: Math.max(intFromEnv('SHOPIA_LINK_READER_MAX_CHARS', 1500), 300),
     linkReaderMaxPerQuestion: intFromEnv('SHOPIA_LINK_READER_MAX_PER_QUESTION', 4),
+    // Reading of ALL the gifts of a member (member_gifts tool and pre-read)
+    memberLinksMax: intFromEnv('SHOPIA_MEMBER_LINKS_MAX', 40),
+    memberGiftsTimeBudgetMs: Math.max(intFromEnv('SHOPIA_MEMBER_GIFTS_TIME_BUDGET_MS', 25000), 1000),
+    linkReaderConcurrency: Math.max(intFromEnv('SHOPIA_LINK_READER_CONCURRENCY', 6), 1),
+    priceSearchMax: intFromEnv('SHOPIA_PRICE_SEARCH_MAX', 6),
+    memberGiftsMaxChars: Math.max(intFromEnv('SHOPIA_MEMBER_GIFTS_MAX_CHARS', 12000), 1000),
+    // Before calling the model, when the question names members: read their lists (and links)
+    prefetch: PREFETCH_MODES.includes(prefetch) ? prefetch : 'members',
+    prefetchReadLinks: PREFETCH_READ_LINKS.includes(prefetchReadLinks) ? prefetchReadLinks : 'always',
+    prefetchMaxMembers: Math.max(intFromEnv('SHOPIA_PREFETCH_MAX_MEMBERS', 3), 1),
     // Which gifts come with their description in the context: all, favorites (default) or none.
     contextDescriptions: CONTEXT_DESCRIPTIONS.includes(contextDescriptions) ? contextDescriptions : 'favorites',
   };
@@ -168,6 +188,28 @@ const READ_GIFT_LINK_TOOL = {
         gift: { type: 'integer', description: 'Le numéro N du cadeau (#N dans les données).' },
       },
       required: ['gift'],
+    },
+  },
+};
+
+const MEMBER_GIFTS_TOOL = {
+  type: 'function',
+  function: {
+    name: 'member_gifts',
+    description:
+      "Donne TOUS les cadeaux d'un membre (repéré par Mn dans les données) avec leurs descriptions complètes et leurs liens. " +
+      'Avec read_links=true, le serveur lit aussi les pages des liens de ces cadeaux et donne leurs prix et disponibilités, ' +
+      'déjà triés : à utiliser pour « le plus cher », « le moins cher », le budget, les prix. ' +
+      'Les cadeaux sans prix connu sont à chercher ensuite avec web_search.',
+    parameters: {
+      type: 'object',
+      properties: {
+        member: { type: 'string', description: 'Le numéro du membre (M3 ou 3), ou son nom si tu n\'as pas le numéro.' },
+        list: { type: 'string', description: 'Optionnel : une partie du nom de la liste à lire (sinon toutes ses listes).' },
+        read_links: { type: 'boolean', description: 'true pour lire les pages des liens (prix, disponibilité). false = juste les listes.' },
+        sort: { type: 'string', enum: ['price_desc', 'price_asc'], description: 'price_desc = du plus cher au moins cher, price_asc = du moins cher au plus cher.' },
+      },
+      required: ['member'],
     },
   },
 };
@@ -352,8 +394,18 @@ class ShopiaController {
       );
   }
 
+  /**
+   * Numbers the members M1, M2... in the order of the context (the user first).
+   * @returns Map(userId -> n)
+   */
+  indexMembers(userId, data) {
+    const numbers = new Map();
+    this.orderedMembers(userId, data).forEach(({ user }, index) => numbers.set(user.id, index + 1));
+    return numbers;
+  }
+
   /** The context text for one shrink level (see SHRINK_LEVELS). */
-  renderContext(userId, data, level, linkNumbers = new Map()) {
+  renderContext(userId, data, level, linkNumbers = new Map(), memberNumbers = new Map()) {
     const members = this.orderedMembers(userId, data);
     const listsByOwner = new Map();
     data.lists.forEach((list) => {
@@ -372,7 +424,8 @@ class ShopiaController {
     const withoutGifts = [];
     members.forEach(({ user, name, tribes }) => {
       const isMe = user.id === userId;
-      const tags = `${isMe ? ' (utilisateur)' : ''}${tribes.length > 0 ? ` [${tribes.map((n) => `T${n}`).join(',')}]` : ''}`;
+      const memberNumber = memberNumbers.get(user.id);
+      const tags = `${isMe ? ' (utilisateur)' : ''}${tribes.length > 0 ? ` [${tribes.map((n) => `T${n}`).join(',')}]` : ''}${memberNumber ? ` M${memberNumber}` : ''}`;
       const described = this.sortedLists(listsByOwner.get(user.id) || [])
         .map((list) => this.describeList(list, isMe, level, linkNumbers))
         .filter(Boolean);
@@ -410,13 +463,16 @@ class ShopiaController {
     const startLevel = SHRINK_LEVELS.findIndex(
       (l) => l.descriptions === config.contextDescriptions && l.maxGifts === Infinity,
     );
+    const memberNumbers = this.indexMembers(userId, data);
+    const render = (index) => this.renderContext(userId, data, SHRINK_LEVELS[index], linkIndex.byGiftId, memberNumbers);
+
     let level = startLevel;
-    let context = this.renderContext(userId, data, SHRINK_LEVELS[level], linkIndex.byGiftId);
+    let context = render(level);
     while (context.length > config.maxContextChars && level < SHRINK_LEVELS.length - 1) {
       level++;
-      context = this.renderContext(userId, data, SHRINK_LEVELS[level], linkIndex.byGiftId);
+      context = render(level);
     }
-    return { context, level, shortened: level > startLevel, linkIndex };
+    return { context, level, shortened: level > startLevel, linkIndex, memberNumbers, data };
   }
 
   /**
@@ -425,9 +481,10 @@ class ShopiaController {
    * can cache this beginning of the request (prompt caching).
    * @param context the KDO list data (see buildContext)
    * @param webSearchEnabled whether the web_search tool is available
-   * @param linkReaderEnabled whether the read_gift_link tool is available
+   * @param linkReaderEnabled whether the read_gift_link / member_gifts tools are available
+   * @param skills the skills (see shopiaSkills.js) added to the instructions
    */
-  buildSystemPrompt(context, webSearchEnabled, linkReaderEnabled = false) {
+  buildSystemPrompt(context, webSearchEnabled, linkReaderEnabled = false, skills = []) {
     const today = new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
     return [
       "Tu es Shopia, l'assistante shopping de KDO list (listes de cadeaux partagées entre les membres d'une « tribu »).",
@@ -436,10 +493,14 @@ class ShopiaController {
       'Règles :',
       "- Réponds dans la langue de l'utilisateur (français par défaut), de façon chaleureuse, concise et concrète.",
       '- Les données ci-dessous donnent TOUTES les listes accessibles à l\'utilisateur : utilise-les pour toute question, y compris sur une autre personne que celle de la question précédente. ★ = favori, ✓ = déjà réservé par quelqu\'un (ne le propose pas), « +N » = N cadeaux non affichés' +
-        (linkReaderEnabled ? ', #N = ce cadeau a un lien vers une page web (outil read_gift_link).' : '.'),
+        (linkReaderEnabled ? ', #N = ce cadeau a un lien vers une page web (outil read_gift_link), Mn = numéro du membre (outil member_gifts).' : '.'),
       linkReaderEnabled
         ? "- Pour une question sur un cadeau marqué #N (prix, disponibilité, détails, où l'acheter, alternatives), appelle d'abord read_gift_link avec son numéro, puis réponds avec ce que dit la page. Si le résultat indique que la page est illisible, fais un web_search avec le nom du cadeau et le site. Précise la date de relevé des prix."
         : null,
+      linkReaderEnabled
+        ? `- Pour une question sur les cadeaux d'une PERSONNE (le plus cher, le moins cher, le budget, ses listes en détail), le serveur lit ses listes et les pages de ses liens AVANT ta réponse : si le message de l'utilisateur contient « ${PREFETCH_MARKER} », ces données sont complètes, déjà triées par prix : utilise-les directement sans rappeler d'outil pour cette personne, et ne cherche sur le web que les cadeaux dont le prix est « inconnu ». Sans ces données, appelle member_gifts (read_links=true pour les prix).`
+        : null,
+      "- Quand tu cites un cadeau avec ses données, donne son lien ([nom](lien)) et sa description si elle existe. Ne dis jamais « le plus cher » sans avoir lu les prix : dis alors quels cadeaux n'ont pas de prix connu.",
       "- Ne propose pas un cadeau déjà présent dans la liste de la personne concernée.",
       "- Les réservations des listes de l'utilisateur lui-même sont une surprise : tu ne les connais pas, ne les devine pas.",
       webSearchEnabled
@@ -447,6 +508,7 @@ class ShopiaController {
         : "- Tu n'as pas accès au web : ne donne ni lien ni prix précis, propose des idées et des types de boutiques.",
       "- Mise en forme : Markdown simple affiché dans une bulle de discussion : **gras**, listes avec « - » ou numérotées, liens [texte](url). Pas de titres, de tableaux ni de blocs de code.",
       "- Si la demande n'a rien à voir avec les cadeaux ou le shopping, ramène gentiment la conversation sur ton rôle.",
+      skills.length > 0 ? skillsPrompt(skills) : null,
       '=== Données ===',
       context,
       '=== Fin ===',
@@ -599,6 +661,7 @@ class ShopiaController {
   async runToolCall(toolCall, state = {}) {
     const name = toolCall?.function?.name;
     if (name === 'read_gift_link') return this.runReadGiftLink(toolCall, state);
+    if (name === 'member_gifts') return this.runMemberGifts(toolCall, state);
     if (name !== 'web_search') {
       return { content: JSON.stringify({ error: `Outil inconnu: ${name}` }), sources: [], note: '' };
     }
@@ -627,6 +690,155 @@ class ShopiaController {
         note: `Recherche « ${query} » : la recherche a échoué.`,
       };
     }
+  }
+
+  /**
+   * The gifts of ONE member, with everything the report needs (full text, links).
+   * Privacy: the hidden gifts of the user are left out and his own gifts are never
+   * marked as reserved (a surprise); `list` limits the report to the lists whose
+   * name contains that text.
+   * @returns { member: { name, number }, gifts: [...] } or { error }
+   */
+  collectMemberGifts(userId, state, memberRef, listFilter) {
+    const { data, memberNumbers } = state;
+    const byNumber = new Map([...memberNumbers].map(([id, number]) => [number, id]));
+    const members = [...data.usersById.values()];
+
+    let memberId = null;
+    const number = parseInt(String(memberRef).replace(/^M/i, ''), 10);
+    if (Number.isFinite(number) && /^M?\d+$/i.test(String(memberRef).trim()) && byNumber.has(number)) {
+      memberId = byNumber.get(number);
+    } else if (typeof memberRef === 'string' && memberRef.trim()) {
+      const found = [...findNamedMembers(members, memberRef, null)];
+      if (found.length === 1) memberId = found[0];
+      else if (found.length > 1) {
+        return { error: `Plusieurs membres correspondent à « ${memberRef} » : ${found.map((id) => `M${memberNumbers.get(id)} ${displayName(data.usersById.get(id))}`).join(', ')}. Utilise le numéro Mn.` };
+      }
+    }
+    if (!memberId) return { error: 'Membre inconnu : utilise un numéro Mn présent dans les données.' };
+
+    const isMe = memberId === userId;
+    const member = { name: displayName(data.usersById.get(memberId)), number: memberNumbers.get(memberId), id: memberId };
+    const folded = (text) => String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const wanted = listFilter ? folded(listFilter) : '';
+
+    const gifts = [];
+    this.sortedLists(data.lists.filter((list) => list.ownerId === memberId))
+      .filter((list) => !wanted || folded(list.name).includes(wanted))
+      .forEach((list) => {
+        this.sortedGifts(list, isMe).forEach((gift) => {
+          gifts.push({
+            number: gifts.length + 1,
+            list: safeText(list.name, 40) || '(sans nom)',
+            name: safeText(withoutUrls(gift.name), 120),
+            description: safeText(withoutUrls(gift.description), 300),
+            isFavorite: Boolean(gift.isFavorite),
+            reserved: !isMe && Boolean(gift.selectedById),
+            urls: this.giftLinkUrls(gift),
+          });
+        });
+      });
+    return { member, gifts };
+  }
+
+  /**
+   * The report of a member as text: the gifts, and (read_links) the product data read on
+   * the pages linked to the gifts, sorted by price by the server. The gifts that still
+   * have no price get a web search (at most SHOPIA_PRICE_SEARCH_MAX) when `searchPrices`.
+   * The result is kept in state.reports: asking again for the same report is free.
+   * @returns { content (text), sources, error }
+   */
+  async memberReport(userId, state, { member, list, readLinks, order, searchPrices = false, maxChars }) {
+    const config = getConfig();
+    const collected = this.collectMemberGifts(userId, state, member, list);
+    if (collected.error) return { error: collected.error, content: '', sources: [] };
+
+    // "M3", "3" and "Paul" are the same report. A report that already holds the prices found by
+    // web search is also good for a request without them (it has more), not the other way round.
+    const key = JSON.stringify([collected.member.id, list || '', Boolean(readLinks), order || '']);
+    state.reports = state.reports || new Map();
+    const known = state.reports.get(key);
+    if (known && (known.searchPrices || !searchPrices)) return { ...known, fromCache: true };
+
+    const report = await buildMemberReport(collected.gifts, {
+      readLinks: readLinks && config.linkReaderEnabled,
+      maxLinks: config.memberLinksMax,
+      concurrency: config.linkReaderConcurrency,
+      timeBudgetMs: config.memberGiftsTimeBudgetMs,
+      linkTimeoutMs: config.linkReaderTimeoutMs,
+      linkMaxChars: config.linkReaderMaxChars,
+    });
+
+    const sources = [];
+    report.gifts.forEach((gift) =>
+      gift.pages.filter((page) => page.ok).slice(0, 1).forEach((page) => sources.push({ title: `${gift.name} (${page.host})`, url: page.address })),
+    );
+
+    if (searchPrices && config.searxngUrl && config.priceSearchMax > 0) {
+      await this.searchMissingPrices(report, collected.member, config, sources);
+    }
+
+    const content = formatMemberReport(collected.member, report, {
+      order,
+      readLinks: readLinks && config.linkReaderEnabled,
+      maxChars: maxChars || config.memberGiftsMaxChars,
+      listFilter: list,
+    });
+    const result = { content, sources, stats: report.stats, searchPrices: Boolean(searchPrices) };
+    state.reports.set(key, result);
+    return result;
+  }
+
+  /** Web search for the gifts that have no price yet: the first price found in the snippets (marked "à vérifier"). */
+  async searchMissingPrices(report, member, config, sources) {
+    const missing = report.gifts.filter((gift) => gift.price.prices.length === 0).slice(0, config.priceSearchMax);
+    await Promise.all(
+      missing.map(async (gift) => {
+        try {
+          const results = await this.webSearch(`${gift.name} prix`);
+          for (const result of results) {
+            const found = pricesInText(`${result.title} ${result.snippet}`);
+            if (found.length > 0) {
+              gift.price = { prices: [found[0].amount], currency: found[0].currency, source: 'recherche web', host: result.url ? new URL(result.url).hostname.replace(/^www\./, '') : '' };
+              sources.push({ title: `${gift.name} (recherche)`, url: result.url });
+              return;
+            }
+          }
+        } catch (error) {
+          logger.warn(`Shopia: price search failed: ${error.message}`);
+        }
+      }),
+    );
+  }
+
+  /** member_gifts: the report of a member (see memberReport). The model never gives an address. */
+  async runMemberGifts(toolCall, state) {
+    const failure = (error) => ({ content: JSON.stringify({ error }), sources: [], note: `Cadeaux d'un membre : ${error}` });
+    let args = {};
+    try {
+      args = JSON.parse(toolCall.function.arguments || '{}');
+    } catch (_error) {
+      return failure('Arguments invalides.');
+    }
+    const member = args.member === undefined ? '' : String(args.member).trim();
+    if (!member) return failure('Paramètre member manquant.');
+
+    const readLinks = args.read_links === true || args.read_links === 'true';
+    const order = args.sort === 'price_asc' || args.sort === 'price_desc' ? args.sort : readLinks ? 'price_desc' : '';
+    logger.debug(`Shopia: member_gifts ${member} (read_links=${readLinks}, sort=${order || '-'})`);
+    const result = await this.memberReport(state.userId, state, {
+      member,
+      list: typeof args.list === 'string' ? args.list.trim() : '',
+      readLinks,
+      order,
+      searchPrices: false,
+    });
+    if (result.error) return failure(result.error);
+    return {
+      content: JSON.stringify({ report: result.content, ...(result.fromCache ? { note: 'déjà lu pour cette question' } : {}) }),
+      sources: result.sources,
+      note: `Cadeaux lus par le serveur :\n${result.content}`,
+    };
   }
 
   /**
@@ -677,6 +889,66 @@ class ShopiaController {
   }
 
   /**
+   * Before the model is called: when the conversation names members of the tribes,
+   * the server reads their lists, and (SHOPIA_PREFETCH_READ_LINKS) the pages linked
+   * to their gifts, so that the model answers from complete data instead of having
+   * to decide to look. The text is added to the LAST USER MESSAGE (the system prompt
+   * stays identical from one request to the next: prompt caching).
+   * @returns null (nothing to read) or { text, sources, names }
+   */
+  async prefetchMembers(userId, messages, state) {
+    const config = getConfig();
+    if (config.prefetch !== 'members') return null;
+
+    const members = [...state.data.usersById.values()];
+    const ids = resolveMentionedMembers(members, messages, userId, config.prefetchMaxMembers);
+    if (ids.length === 0) return null;
+
+    const lastUserText = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+    const priceQuestion = mentionsPrice(lastUserText);
+    const readLinks =
+      config.linkReaderEnabled &&
+      (config.prefetchReadLinks === 'always' || (config.prefetchReadLinks === 'price' && priceQuestion));
+    const order = priceQuestion ? priceOrder(lastUserText) : '';
+
+    const started = Date.now();
+    const reports = await Promise.all(
+      ids.map((id) =>
+        this.memberReport(userId, state, {
+          member: `M${state.memberNumbers.get(id)}`,
+          readLinks,
+          order,
+          // the gifts still without a price get a web search, for the questions about prices
+          searchPrices: readLinks && priceQuestion,
+          maxChars: Math.floor(config.memberGiftsMaxChars / ids.length),
+        }),
+      ),
+    );
+    const done = reports.filter((report) => !report.error && report.content);
+    if (done.length === 0) return null;
+    logger.debug(
+      `Shopia: pre-read of ${done.length} member(s) in ${Date.now() - started} ms (links ${readLinks ? 'read' : 'not read'}, ` +
+        `${done.reduce((total, r) => total + (r.stats?.linksOk || 0), 0)} page(s) read)`,
+    );
+
+    return {
+      text: `${PREFETCH_MARKER}\n${done.map((report) => report.content).join('\n\n')}\n[Fin des données lues par le serveur]`,
+      sources: done.flatMap((report) => report.sources),
+      names: ids.map((id) => displayName(state.data.usersById.get(id))),
+    };
+  }
+
+  /** The conversation with the pre-read added to the last user message. */
+  withPrefetch(messages, prefetch) {
+    if (!prefetch) return messages;
+    const index = messages.length - 1;
+    if (index < 0 || messages[index].role !== 'user') return messages;
+    const copy = [...messages];
+    copy[index] = { ...copy[index], content: `${copy[index].content}\n\n${prefetch.text}` };
+    return copy;
+  }
+
+  /**
    * Answer the conversation of the user.
    * @param userId the authenticated user
    * @param messages the conversation ({ role: 'user' | 'assistant', content }) already validated by the route
@@ -687,25 +959,40 @@ class ShopiaController {
     if (!config.enabled) throw new ShopiaError("Shopia n'est pas activée sur ce serveur.", 503);
 
     const webSearchEnabled = config.searxngUrl !== '';
-    const { context, level, shortened, linkIndex } = await this.buildContext(userId);
+    const { context, level, shortened, linkIndex, memberNumbers, data } = await this.buildContext(userId);
     const linkReaderEnabled = config.linkReaderEnabled && linkIndex.byNumber.size > 0;
     logger.debug(
       `Shopia: context of ${context.length} chars for user ${userId}` +
         (shortened ? ` (shortened, level ${level}: SHOPIA_MAX_CONTEXT_CHARS=${config.maxContextChars})` : '') +
         `, ${linkIndex.byNumber.size} gift(s) with links`,
     );
+    const toolState = { userId, data, memberNumbers, linkIndex, linksRead: 0, reports: new Map() };
+
+    // The members named in the question: their lists and links are read before the model is called.
+    let prefetch = null;
+    try {
+      prefetch = await this.prefetchMembers(userId, messages, toolState);
+    } catch (error) {
+      logger.warn(`Shopia: pre-read failed, the model will use its tools: ${error.message}`);
+    }
+    messages = this.withPrefetch(messages, prefetch);
+
     const conversation = [
-      { role: 'system', content: this.buildSystemPrompt(context, webSearchEnabled, linkReaderEnabled) },
+      { role: 'system', content: this.buildSystemPrompt(context, webSearchEnabled, linkReaderEnabled, getSkills()) },
       ...messages,
     ];
-    const tools = [...(linkReaderEnabled ? [READ_GIFT_LINK_TOOL] : []), ...(webSearchEnabled ? [WEB_SEARCH_TOOL] : [])];
-    const toolState = { linkIndex, linksRead: 0 };
-    const sources = [];
+    const tools = [
+      ...(linkReaderEnabled ? [READ_GIFT_LINK_TOOL] : []),
+      // the instructions and the skills describe member_gifts only with the link reader
+      ...(config.linkReaderEnabled ? [MEMBER_GIFTS_TOOL] : []),
+      ...(webSearchEnabled ? [WEB_SEARCH_TOOL] : []),
+    ];
+    const sources = prefetch ? [...prefetch.sources] : [];
     const searchNotes = [];
 
     // Phase 1: the model may read the gift links and search the web, up to
     // SHOPIA_MAX_TOOL_ROUNDS rounds (several tool calls can be made in one round).
-    for (let round = 0; round < config.maxToolRounds && tools.length > 0; round++) {
+    for (let round = 0; round < config.maxToolRounds; round++) {
       let result;
       try {
         result = await this.callLlm(conversation, tools);

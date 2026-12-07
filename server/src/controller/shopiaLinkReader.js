@@ -42,9 +42,32 @@ const hostOf = (url) => {
   }
 };
 
-const blocked = (url, reason) => ({
+/** A page that was read: the text for the model and the product data (prices, availability...). */
+const readable = (url, host, data, shownHost, maxChars) => {
+  const readAt = readDate();
+  return {
+    ok: true,
+    host,
+    url,
+    readAt,
+    summary: formatSummary(data, { host: shownHost, readAt, maxChars }),
+    data: {
+      name: data.name || '',
+      prices: data.prices || [],
+      currency: data.currency || '',
+      availability: data.availability || '',
+    },
+  };
+};
+
+/**
+ * A page that could not be read. hostBlocked = the whole shop refuses (robots, 403 / 429) or
+ * does not answer: the other pages of that shop are not worth trying (see shopiaMemberGifts).
+ */
+const blocked = (url, reason, hostBlocked = false) => ({
   ok: false,
   blocked: true,
+  hostBlocked,
   host: hostOf(url),
   hint: `${reason} Utilise web_search avec le nom du cadeau et le site « ${hostOf(url)} » pour retrouver le produit et son prix.`,
 });
@@ -77,20 +100,19 @@ const readLink = async (url, { timeoutMs, maxChars }) => {
   const host = hostOf(key);
   if (!host) return blocked(key, "L'adresse du lien n'est pas valide.");
   if (NO_ROBOT_HOSTS.test(host)) {
-    return remember(key, blocked(key, 'Ce site ne montre pas ses produits aux robots.'));
+    return remember(key, blocked(key, 'Ce site ne montre pas ses produits aux robots.', true));
   }
 
   const options = { timeoutMs };
   try {
     const shopify = await readShopifyProduct(key, options);
     if (shopify) {
-      const summary = formatSummary(shopify.data, { host, readAt: readDate(), maxChars });
-      return remember(key, { ok: true, host, url: key, summary });
+      return remember(key, readable(key, host, shopify.data, host, maxChars));
     }
 
     const response = await safeFetch(key, options);
     if (response.status === 403 || response.status === 429 || response.status === 401) {
-      return remember(key, blocked(key, 'Ce site refuse la lecture automatique de ses pages.'));
+      return remember(key, blocked(key, 'Ce site refuse la lecture automatique de ses pages.', true));
     }
     if (response.status >= 400) return blocked(key, `La page ne répond pas (erreur ${response.status}).`);
     if (!response.text) return blocked(key, "La page n'est pas lisible (ce n'est pas du texte).");
@@ -98,12 +120,11 @@ const readLink = async (url, { timeoutMs, maxChars }) => {
     const data = extractFromHtml(response.text);
     const informative = data.structured || data.description || (data.text && data.text.length > 80);
     if (!informative) return remember(key, blocked(key, 'La page ne contient pas de description de produit lisible.'));
-    const summary = formatSummary(data, { host: hostOf(response.url) || host, readAt: readDate(), maxChars });
-    return remember(key, { ok: true, host, url: key, summary });
+    return remember(key, readable(key, host, data, hostOf(response.url) || host, maxChars));
   } catch (error) {
     // not cached: the problem may be temporary
     logger.warn(`Shopia: cannot read the link of ${host}: ${error.message}`);
-    return blocked(key, 'La page est injoignable ou refusée.');
+    return blocked(key, 'La page est injoignable ou refusée.', true);
   }
 };
 
