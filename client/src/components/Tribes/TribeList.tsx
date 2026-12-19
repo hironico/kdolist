@@ -4,7 +4,7 @@ import TribeListItem from './TribeListItem';
 import { EmptyStateCard } from '../EmptyStateCard';
 import { Groups as GroupsIcon } from '@mui/icons-material';
 import { Group } from './types';
-import { GroupAdd } from '@mui/icons-material';
+import { GroupAdd, Login as LogIn } from '@mui/icons-material';
 import { FLOATING_ACTION_PILL_CLEARANCE } from '@/sections/FloatingActionPill';
 import AddActionSection from '../AddActionSection';
 import { nestedListSx } from '../styled';
@@ -14,9 +14,12 @@ interface TribeListProps {
     currentUserId?: string;
     /** Opens the tribe creation editor. When set, a "Créer une tribu" row is shown first. */
     onCreateTribe?: () => void;
+    /** Opens the tribe search dialog to request joining an existing tribe. */
+    onJoinTribe?: () => void;
     onAcceptInvite?: (membershipId: string) => void;
     onRejectInvite?: (membershipId: string) => void;
     onLeaveTribe?: (groupId: string) => void;
+    onCancelJoinRequest?: (membershipId: string) => void;
     onInviteUser: (groupId: string) => void;
     onDeleteTribe?: (groupId: string) => void;
     onViewDetails?: (groupId: string) => void;
@@ -34,16 +37,21 @@ const TribeList: React.FC<TribeListProps> = ({
     tribes,
     currentUserId,
     onCreateTribe,
+    onJoinTribe,
     onAcceptInvite,
     onRejectInvite,
     onLeaveTribe,
+    onCancelJoinRequest,
     onInviteUser,
     onDeleteTribe,
     onViewDetails,
 }) => {
-    // Separate invited and joined tribes
+    // Separate invited, requested and joined tribes
     const invitedTribes = tribes.filter(
         (tribe) => tribe.groupMemberships?.[0]?.status === 'INVITED'
+    );
+    const requestedTribes = tribes.filter(
+        (tribe) => tribe.groupMemberships?.[0]?.status === 'REQUESTED'
     );
     const joinedTribes = tribes.filter(
         (tribe) => (tribe.groupMemberships?.[0]?.status === 'MEMBER')
@@ -74,6 +82,13 @@ const TribeList: React.FC<TribeListProps> = ({
                 </Box>
             )}
 
+            {/* Join an existing tribe is done from here too. */}
+            {onJoinTribe && (
+                <Box sx={{ mt: '15px' }}>
+                    <AddActionSection label="Rejoindre une tribu" icon={<LogIn />} onClick={onJoinTribe} />
+                </Box>
+            )}
+
             {/* Invitations Section */}
             {invitedTribes.length > 0 && (
                 <>
@@ -88,6 +103,26 @@ const TribeList: React.FC<TribeListProps> = ({
                                 currentUserId={currentUserId}
                                 onAcceptInvite={onAcceptInvite}
                                 onRejectInvite={onRejectInvite}
+                                onViewDetails={onViewDetails}
+                            />
+                        ))}
+                    </List>
+                </>
+            )}
+
+            {/* Pending Join Requests Section */}
+            {requestedTribes.length > 0 && (
+                <>
+                    <Typography variant="overline" color="text.secondary" component="h2" sx={sectionHeaderSx}>
+                        Mes demandes envoyées
+                    </Typography>
+                    <List sx={sectionListSx}>
+                        {requestedTribes.map((tribe) => (
+                            <TribeListItem
+                                key={`requested-${tribe.id}`}
+                                tribe={tribe}
+                                currentUserId={currentUserId}
+                                onCancelJoinRequest={onCancelJoinRequest}
                                 onViewDetails={onViewDetails}
                             />
                         ))}
@@ -148,7 +183,7 @@ const TribeList: React.FC<TribeListProps> = ({
             )}
 
             {/* Empty State */}
-            {invitedTribes.length === 0 && joinedTribes.length === 0 && ownedTribes.length === 0 && adminTribes.length === 0 && (
+            {invitedTribes.length === 0 && requestedTribes.length === 0 && joinedTribes.length === 0 && ownedTribes.length === 0 && adminTribes.length === 0 && (
                 <EmptyStateCard
                     title="Tu n'es pas dans une tribu"
                     caption="Les membres d'une tribu voient les listes de cadeaux des autres membres. Crée une tribu avec « Créer une tribu » ci-dessus et invite du monde ! Tu peux être dans autant de tribus que tu le souhaites."

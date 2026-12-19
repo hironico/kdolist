@@ -62,7 +62,19 @@ class GroupController {
         {
           [Op.like]: `%${query.toLowerCase()}%`
         }
-      )
+      ),
+      include: [
+        {
+          model: User,
+          as: 'admin',
+          attributes: ['id', 'username', 'firstname', 'lastname']
+        },
+        {
+          model: GroupMembership,
+          where: { status: { [Op.in]: CONFIRMED_MEMBERSHIP_STATUSES } },
+          required: false
+        }
+      ]
     });
   }
 

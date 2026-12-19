@@ -6,6 +6,7 @@ import ExitToAppIcon from '@mui/icons-material/ExitToApp';
 import PersonAddIcon from '@mui/icons-material/PersonAdd';
 import GroupIcon from '@mui/icons-material/Group';
 import DeleteIcon from '@mui/icons-material/Delete';
+import CancelIcon from '@mui/icons-material/Cancel';
 import SwipeableListItem, { SwipeableListItemAction } from '../SwipeableListItem/SwipeableListItem';
 import { Group } from './types';
 
@@ -15,6 +16,7 @@ interface TribeListItemProps {
     onAcceptInvite?: (membershipId: string) => void;
     onRejectInvite?: (membershipId: string) => void;
     onLeaveTribe?: (groupId: string) => void;
+    onCancelJoinRequest?: (membershipId: string) => void;
     onInviteUser?: (groupId: string) => void;
     onDeleteTribe?: (groupId: string) => void;
     onViewDetails?: (groupId: string) => void;
@@ -31,12 +33,14 @@ const TribeListItem: React.FC<TribeListItemProps> = ({
     onAcceptInvite,
     onRejectInvite,
     onLeaveTribe,
+    onCancelJoinRequest,
     onInviteUser,
     onDeleteTribe,
     onViewDetails,
 }) => {
     const membership = tribe.groupMemberships?.[0];
     const isInvited = membership?.status === 'INVITED';
+    const isRequested = membership?.status === 'REQUESTED';
     const isAdmin = tribe.adminId === currentUserId;
     const adminName = tribe.admin ? tribe.admin.username : tribe.adminId;
 
@@ -47,10 +51,10 @@ const TribeListItem: React.FC<TribeListItemProps> = ({
         </Typography>
     );
 
-    // Secondary text - shows invitation status or admin name
+    // Secondary text - shows invitation status, join request status, or admin name
     const secondaryText = (
         <Typography variant="caption" color="text.secondary">
-            {isInvited ? `Invitation de ${adminName}` : `Admin : ${adminName}`}
+            {isInvited ? `Invitation de ${adminName}` : isRequested ? `Demande envoyée à ${adminName}` : `Admin : ${adminName}`}
         </Typography>
     );
 
@@ -72,6 +76,14 @@ const TribeListItem: React.FC<TribeListItemProps> = ({
             color: 'error',
             onAction: () => onRejectInvite?.(membership.id),
             ariaLabel: 'Refuser',
+        };
+    } else if (isRequested && membership) {
+        // For pending join requests: Cancel action
+        action1 = {
+            icon: <CancelIcon />,
+            color: 'error',
+            onAction: () => onCancelJoinRequest?.(membership.id),
+            ariaLabel: 'Annuler la demande',
         };
     } else {
         // For joined tribes
@@ -109,7 +121,7 @@ const TribeListItem: React.FC<TribeListItemProps> = ({
         }
     }
 
-    // Right content - iOS capsule badge for pending invitations
+    // Right content - iOS capsule badge for pending invitations or join requests
     const rightContent = isInvited ? (
         <Box
             component="span"
@@ -125,6 +137,21 @@ const TribeListItem: React.FC<TribeListItemProps> = ({
         >
             Nouveau
         </Box>
+    ) : isRequested ? (
+        <Box
+            component="span"
+            sx={{
+                bgcolor: 'warning.main',
+                color: 'warning.contrastText',
+                px: 1,
+                py: 0.25,
+                borderRadius: 999,
+                typography: 'caption',
+                fontWeight: 600,
+            }}
+        >
+            En attente
+        </Box>
     ) : undefined;
 
     return (
@@ -136,7 +163,7 @@ const TribeListItem: React.FC<TribeListItemProps> = ({
             action2={action2}
             action3={action3}
             icon={<GroupIcon />}
-            iconTint={isInvited ? 'warning.main' : isAdmin ? 'primary.main' : 'success.main'}
+            iconTint={isInvited ? 'warning.main' : isRequested ? 'warning.main' : isAdmin ? 'primary.main' : 'success.main'}
             rightContent={rightContent}
             onClickMain={() => onViewDetails?.(tribe.id)}
         />

@@ -194,7 +194,7 @@ groupApi.post('/membership/:id/reject-invite', authenticateJWT, async (req, res)
 });
 
 /**
- * Delete an invitation (admin only)
+ * Delete a membership (admin deletes invitation, or user cancels own join request)
  */
 groupApi.delete('/membership/:id', authenticateJWT, async (req, res) => {
     try {
@@ -207,13 +207,19 @@ groupApi.delete('/membership/:id', authenticateJWT, async (req, res) => {
             return res.status(404).send('Membership not found');
         }
 
+        // Case 1: user cancels their own pending join request
+        if (membership.userId === req.user.id && membership.status === 'REQUESTED') {
+            await membership.destroy();
+            return res.json({ message: 'Join request cancelled successfully' });
+        }
+
         // Get the group to verify admin status
         const group = await Group.findByPk(membership.groupId);
         if (!group) {
             return res.status(404).send('Group not found');
         }
 
-        // Check if the current user is an admin of the group
+        // Case 2: admin deletes an invitation or a rejected membership
         if (group.adminId !== req.user.id) {
             return res.status(403).send('Only group admins can delete invitations');
         }

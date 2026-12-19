@@ -12,7 +12,8 @@ import {
     Group,
     CreateTribeDialog,
     InviteUserDialog,
-    TribeDetailsDialog
+    TribeDetailsDialog,
+    JoinTribeDialog
 } from '@/components/Tribes';
 import ConfirmAlert from '@/components/ConfirmAlert';
 import { usePageActions } from '@/sections/FloatingActionPill';
@@ -21,6 +22,7 @@ export function TribesPage() {
     const [myTribes, setMyTribes] = useState<Group[]>([]);
     const [searchQuery, setSearchQuery] = useState('');
     const [createDialogOpen, setCreateDialogOpen] = useState(false);
+    const [joinDialogOpen, setJoinDialogOpen] = useState(false);
     const api = useAuthenticatedApi();
     const { loginInfo } = useContext(LoginContext);
     const [, notificationsActions] = useNotifications();
@@ -142,6 +144,31 @@ export function TribesPage() {
         }
     };
 
+    const handleCancelJoinRequest = async (membershipId: string) => {
+        try {
+            const response = await api.delete(`${apiBaseUrl}/group/membership/${membershipId}`);
+            if (response.ok) {
+                notificationsActions.push({
+                    options: { variant: 'success' },
+                    message: 'Demande annulée.'
+                });
+                fetchMyTribes();
+            } else {
+                const errorText = await response.text();
+                notificationsActions.push({
+                    options: { variant: 'error' },
+                    message: `Erreur: ${errorText}`
+                });
+            }
+        } catch (error) {
+            console.error('Failed to cancel join request', error);
+            notificationsActions.push({
+                options: { variant: 'error' },
+                message: 'Erreur lors de l\'annulation de la demande.'
+            });
+        }
+    };
+
     // Invite dialog state
     const [inviteDialogOpen, setInviteDialogOpen] = useState(false);
     const [inviteGroupId, setInviteGroupId] = useState<string | null>(null);
@@ -202,9 +229,11 @@ export function TribesPage() {
                         }
                         currentUserId={loginInfo?.id}
                         onCreateTribe={() => setCreateDialogOpen(true)}
+                        onJoinTribe={() => setJoinDialogOpen(true)}
                         onAcceptInvite={handleAcceptInvite}
                         onRejectInvite={handleRejectInvite}
                         onLeaveTribe={handleLeaveTribe}
+                        onCancelJoinRequest={handleCancelJoinRequest}
                         onInviteUser={handleOpenInvite}
                         onDeleteTribe={handleDeleteTribe}
                         onViewDetails={handleViewDetails}
@@ -213,6 +242,13 @@ export function TribesPage() {
                         open={createDialogOpen}
                         onClose={() => setCreateDialogOpen(false)}
                         onTribeCreated={fetchMyTribes}
+                    />
+
+                    <JoinTribeDialog
+                        open={joinDialogOpen}
+                        onClose={() => setJoinDialogOpen(false)}
+                        onJoinRequested={fetchMyTribes}
+                        knownTribeIds={myTribes.map(t => t.id)}
                     />
 
                     <InviteUserDialog
