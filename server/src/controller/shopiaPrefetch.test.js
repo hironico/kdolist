@@ -58,7 +58,7 @@ test.before(async () => {
   await new Promise((r) => setTimeout(r, 1500));
   Object.assign(process.env, {
     SHOPIA_ENABLED: 'true', SHOPIA_LLM_MODEL: 'mock', SHOPIA_LLM_BASE_URL: `http://127.0.0.1:${llm.address().port}/v1`,
-    SHOPIA_SEARXNG_URL: '', SHOPIA_MAX_TOOL_ROUNDS: '3', SHOPIA_MAX_CONTEXT_CHARS: '20000',
+    SHOPIA_SEARXNG_URL: '', SHOPIA_MAX_TOOL_ROUNDS: '3',
     SHOPIA_LINK_READER_ENABLED: 'true', SHOPIA_PREFETCH: 'members', SHOPIA_PREFETCH_READ_LINKS: 'always', SHOPIA_MEMBER_GIFTS_MAX_CHARS: '12000',
   });
   me = await m.GroupMembership.findOne({ where: { status: 'ADMIN' } });
