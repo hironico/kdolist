@@ -78,6 +78,9 @@ groupApi.get('/:id/details', authenticateJWT, async (req, res) => {
         const details = await groupController.getGroupDetails(groupId, req.user.id);
         res.json(details);
     } catch (error) {
+        if (error.message.includes('Only the members')) {
+            return res.status(403).send(error.message);
+        }
         logger.error(error);
         res.status(500).send(error.message);
     }

@@ -159,6 +159,10 @@ class GroupController {
   async getGroupDetails(groupId, userId) {
     const { GiftList, GroupAccess } = require('../model');
 
+    if (!(await this.isConfirmedMember(groupId, userId))) {
+      throw new Error('Only the members of this group can see its details.');
+    }
+
     // Get the group with admin info
     const group = await Group.findByPk(groupId, {
       include: [

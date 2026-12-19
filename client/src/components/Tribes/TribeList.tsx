@@ -123,7 +123,6 @@ const TribeList: React.FC<TribeListProps> = ({
                                 tribe={tribe}
                                 currentUserId={currentUserId}
                                 onCancelJoinRequest={onCancelJoinRequest}
-                                onViewDetails={onViewDetails}
                             />
                         ))}
                     </List>
