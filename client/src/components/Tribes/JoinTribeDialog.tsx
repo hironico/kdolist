@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { TextField, CircularProgress, Typography, Box, List } from '@mui/material';
+import { TextField, CircularProgress, Typography, Box, List, Button } from '@mui/material';
 import BottomDialog from '@/components/BottomDialog/BottomDialog';
 import SwipeableListItem from '@/components/SwipeableListItem/SwipeableListItem';
 import { Group as GroupIcon, Login as LoginIcon } from '@mui/icons-material';
@@ -143,7 +143,7 @@ const JoinTribeDialog: React.FC<JoinTribeDialogProps> = ({
             contents={
                 <Box sx={{ px: 2 }}>
                     <Typography variant="caption" gutterBottom sx={{ display: 'block', mb: 2 }}>
-                        Recherchez une tribu par son nom, puis glissez pour envoyer une demande. Les administrateurs de la tribu seront notifiés.
+                        Recherchez une tribu par son nom, puis cliquez sur « Rejoindre » pour envoyer une demande. Les administrateurs de la tribu seront notifiés.
                     </Typography>
                     <TextField
                         fullWidth
@@ -179,14 +179,24 @@ const JoinTribeDialog: React.FC<JoinTribeDialogProps> = ({
                                         }
                                         icon={<GroupIcon />}
                                         iconTint="primary.main"
-                                        action1={{
-                                            icon: submittingTribeId === tribe.id
-                                                ? <CircularProgress size={18} sx={{ color: '#ffffff' }} />
-                                                : <LoginIcon />,
-                                            color: 'primary',
-                                            onAction: () => handleJoinRequest(tribe),
-                                            ariaLabel: 'Rejoindre',
-                                        }}
+                                        rightContent={
+                                            <Button
+                                                variant="contained"
+                                                size="small"
+                                                color="primary"
+                                                startIcon={submittingTribeId === tribe.id
+                                                    ? <CircularProgress size={14} sx={{ color: '#ffffff' }} />
+                                                    : <LoginIcon />
+                                                }
+                                                disabled={submittingTribeId === tribe.id}
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    handleJoinRequest(tribe);
+                                                }}
+                                            >
+                                                Rejoindre
+                                            </Button>
+                                        }
                                     />
                                 );
                             })}
