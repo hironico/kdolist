@@ -58,7 +58,7 @@ test.before(async () => {
   await new Promise((r) => setTimeout(r, 1500));
   Object.assign(process.env, {
     SHOPIA_ENABLED: 'true', SHOPIA_LLM_MODEL: 'mock', SHOPIA_LLM_BASE_URL: `http://127.0.0.1:${llmPort}/v1`,
-    SHOPIA_SEARXNG_URL: '', SHOPIA_MAX_TOOL_ROUNDS: '3', SHOPIA_MAX_CONTEXT_CHARS: '20000', SHOPIA_LINK_READER_ENABLED: 'true',
+    SHOPIA_SEARXNG_URL: '', SHOPIA_MAX_TOOL_ROUNDS: '3', SHOPIA_LINK_READER_ENABLED: 'true',
   });
   me = await m.GroupMembership.findOne({ where: { status: 'ADMIN' } });
 });
@@ -75,24 +75,26 @@ const ask = (content = 'Combien coûte mon cadeau ?') => {
   return controller.chat(me.userId, [{ role: 'user', content }]);
 };
 
-test('gifts with links are marked #N in the context, without any address', async () => {
+test('gifts with links are marked #N in the context, with their addresses', async () => {
   const { context, linkIndex } = await controller.buildContext(me.userId);
   assert.ok(linkIndex.byNumber.size > 0, 'the database has gifts with links');
-  assert.doesNotMatch(context, /https?:\/\/|www\./);
   const marks = context.match(/#\d+/g) || [];
-  assert.strictEqual(marks.length, linkIndex.byNumber.size);
-  assert.deepStrictEqual([...new Set(marks)].length, marks.length, 'each number once');
+  [...linkIndex.byNumber.keys()].forEach((n) => assert.ok(marks.includes(`#${n}`), `gift ${n} is marked`));
+  // "|" separates the gifts of a list, so an address shows it as %7C
+  [...linkIndex.byNumber.values()].forEach(({ urls }) =>
+    urls.forEach((url) => assert.ok(context.includes(url.replace(/\|/g, '%7C')), 'the address of the gift is in the context')),
+  );
   assert.strictEqual((await controller.buildContext(me.userId)).context, context, 'identical between builds');
 });
 
-test('the model sees the tool and the instruction, but no address', async () => {
+test('the model sees the tool, the instruction and the addresses of the gifts with links', async () => {
   script = [() => answer('Rien à lire')];
   await ask();
   const [first] = llmRequests;
   assert.ok(first.tools.some((t) => t.function.name === 'read_gift_link'));
   assert.match(first.messages[0].content, /read_gift_link/);
   assert.match(first.messages[0].content, /#N/);
-  assert.doesNotMatch(JSON.stringify(first.messages), /https?:\/\//);
+  assert.match(first.messages[0].content, /https?:\/\//, 'the context shows the links of the gifts');
 });
 
 test('read_gift_link reads the page of the gift and the answer gets the page as a source', async () => {
