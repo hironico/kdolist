@@ -6,8 +6,8 @@ import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import { ShopiaStatus } from './types';
 
 const SUGGESTIONS = [
-  'Une idée de cadeau pour quelqu’un de ma tribu ?',
-  'Quels cadeaux sont encore libres dans les listes de ma tribu ?',
+  'Quels cadeaux favoris sont encore libres dans ma tribu ?',
+  'Détaille les cadeaux de ma liste',
   'Trouve-moi un cadeau à moins de 30 €',
   'Où acheter un des cadeaux de ma liste au meilleur prix ?',
 ];

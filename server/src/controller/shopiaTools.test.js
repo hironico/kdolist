@@ -75,26 +75,72 @@ const ask = (content = 'Combien coûte mon cadeau ?') => {
   return controller.chat(me.userId, [{ role: 'user', content }]);
 };
 
-test('gifts with links are marked #N in the context, with their addresses', async () => {
+test('the catalogue keeps gift names and markers, without descriptions or addresses', () => {
+  const item = controller.describeGift(
+    {
+      name: 'Casque audio',
+      description: 'Réduction de bruit',
+      isFavorite: true,
+      selectedById: 'somebody',
+      links: [{ url: 'https://shop.test/casque', createdAt: '2026-01-01' }],
+    },
+    false,
+    4,
+  );
+  assert.strictEqual(item, 'Casque audio★✓#4');
+});
+
+test('member details are loaded on demand, only for the requested member', async () => {
+  const data = {
+    usersById: new Map([
+      ['me', { id: 'me', firstname: 'Moi', lastname: '', username: '' }],
+      ['paul', { id: 'paul', firstname: 'Paul', lastname: 'Martin', username: '' }],
+    ]),
+    lists: [
+      {
+        id: 'mine', ownerId: 'me', name: 'Ma liste',
+        gifts: [{ id: 'mine-1', name: 'Mon cadeau', description: 'Privé', createdAt: '2026-01-01', links: [] }],
+      },
+      {
+        id: 'paul-list', ownerId: 'paul', name: 'Noël',
+        gifts: [{
+          id: 'paul-1', name: 'Casque audio', description: 'Réduction de bruit', isFavorite: false,
+          isHidden: false, selectedById: null, createdAt: '2026-01-01',
+          links: [{ id: 'link-1', url: 'https://shop.test/casque', createdAt: '2026-01-01' }],
+        }],
+      },
+    ],
+  };
+  const result = await controller.memberReport('me', {
+    data,
+    memberNumbers: new Map([['me', 1], ['paul', 2]]),
+    reports: new Map(),
+  }, { member: 'M2', readLinks: false });
+  assert.match(result.content, /Description : Réduction de bruit/);
+  assert.match(result.content, /Lien : https:\/\/shop\.test\/casque/);
+  assert.doesNotMatch(result.content, /Mon cadeau/);
+});
+
+test('gifts with links are marked #N in the compact catalogue, without their addresses', async () => {
   const { context, linkIndex } = await controller.buildContext(me.userId);
   assert.ok(linkIndex.byNumber.size > 0, 'the database has gifts with links');
   const marks = context.match(/#\d+/g) || [];
   [...linkIndex.byNumber.keys()].forEach((n) => assert.ok(marks.includes(`#${n}`), `gift ${n} is marked`));
-  // "|" separates the gifts of a list, so an address shows it as %7C
   [...linkIndex.byNumber.values()].forEach(({ urls }) =>
-    urls.forEach((url) => assert.ok(context.includes(url.replace(/\|/g, '%7C')), 'the address of the gift is in the context')),
+    urls.forEach((url) => assert.ok(!context.includes(url), 'the address is loaded on demand, not put in the catalogue')),
   );
   assert.strictEqual((await controller.buildContext(me.userId)).context, context, 'identical between builds');
 });
 
-test('the model sees the tool, the instruction and the addresses of the gifts with links', async () => {
+test('the model sees the link tool and its instruction, but no gift address in the catalogue', async () => {
   script = [() => answer('Rien à lire')];
   await ask();
   const [first] = llmRequests;
   assert.ok(first.tools.some((t) => t.function.name === 'read_gift_link'));
+  assert.ok(first.tools.some((t) => t.function.name === 'member_gifts'));
   assert.match(first.messages[0].content, /read_gift_link/);
   assert.match(first.messages[0].content, /#N/);
-  assert.match(first.messages[0].content, /https?:\/\//, 'the context shows the links of the gifts');
+  assert.doesNotMatch(first.messages[0].content.split('=== Données ===')[1], /https?:\/\//);
 });
 
 test('read_gift_link reads the page of the gift and the answer gets the page as a source', async () => {
@@ -159,15 +205,18 @@ test('at most SHOPIA_LINK_READER_MAX_PER_QUESTION pages are read for one questio
   }
 });
 
-test('with the link reader disabled: no tool, no #N marker, no link instruction', async () => {
+test('with the link reader disabled: member details stay available, without link tools or markers', async () => {
   process.env.SHOPIA_LINK_READER_ENABLED = 'false';
   try {
     script = [() => answer('ok')];
     await ask();
-    assert.strictEqual(llmRequests[0].tools, undefined);
+    assert.ok(!llmRequests[0].tools.some((t) => t.function.name === 'read_gift_link'));
+    assert.ok(llmRequests[0].tools.some((t) => t.function.name === 'member_gifts'));
     const system = llmRequests[0].messages[0].content;
     assert.doesNotMatch(system.split('=== Données ===')[1], /#\d/);
-    assert.doesNotMatch(system.split('Compétences')[0], /read_gift_link|member_gifts/);
+    const instructions = system.split('Compétences')[0];
+    assert.doesNotMatch(instructions, /read_gift_link/);
+    assert.match(instructions, /member_gifts/);
   } finally {
     process.env.SHOPIA_LINK_READER_ENABLED = 'true';
   }

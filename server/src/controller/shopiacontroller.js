@@ -11,9 +11,11 @@ const { getSkills, skillsPrompt } = require('./shopiaSkills');
  * Shopia: the shopping assistant of KDO list.
  *
  * It sends to an OpenAI compatible chat completions API:
- *  - a system prompt with the gift lists of the confirmed members of the
+ *  - a system prompt with a compact catalogue of the confirmed members of the
  *    user's tribes (public identities only, never the emails): all the tribes,
- *    lists and gifts, with the full names, descriptions and link addresses,
+ *    lists and gift names, with their favourite / reserved / link markers,
+ *  - a `member_gifts` tool that loads the descriptions and link addresses only
+ *    for the member concerned by the question,
  *  - the conversation sent by the client (user / assistant messages only),
  *  - a `read_gift_link` tool that reads the web page linked to a gift (the
  *    model names a gift number; the server resolves the addresses from its own
@@ -231,9 +233,8 @@ class ShopiaController {
     const me = await User.findByPk(userId, { attributes: PUBLIC_USER_ATTRIBUTES });
     if (me) usersById.set(userId, me.get({ plain: true }));
 
-    // The gifts carry their links: the addresses are shown in the context and
-    // the gifts that have them are numbered for the read_gift_link tool
-    // (see indexGiftLinks).
+    // The gifts carry their links: the catalogue only marks them #N, and the
+    // server resolves their addresses for the tools (see indexGiftLinks).
     const lists = await GiftList.findAll({
       where: { ownerId: { [Op.in]: Array.from(usersById.keys()) } },
       include: [
@@ -315,22 +316,16 @@ class ShopiaController {
   }
 
   /**
-   * One gift as one item: the full name, ★ when it is a favourite, ✓ when
-   * somebody reserved it (never for the lists of the user: the reservations of
-   * his own gifts are a surprise), #N when it has links (see indexGiftLinks),
-   * the full description and the addresses of its links.
+   * One gift in the compact catalogue: the full name, ★ when it is a favourite,
+   * ✓ when somebody reserved it (never for the lists of the user: the
+   * reservations of his own gifts are a surprise), #N when it has links.
+   * Descriptions and addresses are loaded on demand with member_gifts.
    */
   describeGift(gift, isMyList, linkNumber) {
     let item = fullText(gift.name) || '(sans nom)';
     if (gift.isFavorite) item += '★';
     if (!isMyList && gift.selectedById) item += '✓';
     if (linkNumber) item += `#${linkNumber}`;
-    const description = fullText(gift.description);
-    if (description) item += ` (${description})`;
-    // "|" separates the gifts of a list: in an address it is written %7C, the
-    // same thing for a browser, so the address stays the one that works.
-    const urls = this.allLinkUrls(gift).map((url) => url.replace(/\|/g, '%7C'));
-    if (urls.length > 0) item += ` ${urls.join(', ')}`;
     return item.replace(/\|/g, '/');
   }
 
@@ -379,7 +374,7 @@ class ShopiaController {
     return numbers;
   }
 
-  /** The complete context text: all the tribes, members, lists and gifts. */
+  /** Compact catalogue: all the tribes, members, lists and gift names. */
   renderContext(userId, data, linkNumbers = new Map(), memberNumbers = new Map()) {
     const members = this.orderedMembers(userId, data);
     const listsByOwner = new Map();
@@ -416,10 +411,10 @@ class ShopiaController {
   }
 
   /**
-   * Build the context sent with EVERY request: all the members of the tribes of
-   * the user and all their lists, in full — complete names, descriptions and
-   * the addresses of the gift links — so that the model always answers from
-   * the same complete view, whatever the question.
+   * Build the compact catalogue sent with EVERY request: all the members of the
+   * user's tribes, their lists and the names of their gifts. Descriptions and
+   * link addresses stay on the server until member_gifts or a pre-read needs
+   * them. The stable catalogue remains suitable for provider prompt caching.
    * @param userId the authenticated user
    * @returns { context, linkIndex, memberNumbers, data } the text, the numbers
    * of the gifts that have links (see indexGiftLinks), the numbers of the
@@ -455,15 +450,13 @@ class ShopiaController {
         `${today}.`,
       'Règles :',
       "- Réponds dans la langue de l'utilisateur (français par défaut), de façon chaleureuse, concise et concrète.",
-      '- Les données ci-dessous donnent TOUTES les listes accessibles à l\'utilisateur, avec les noms, descriptions et adresses des liens complets : utilise-les pour toute question, y compris sur une autre personne que celle de la question précédente. ★ = favori, ✓ = déjà réservé par quelqu\'un (ne le propose pas)' +
-        (linkReaderEnabled ? ', #N = ce cadeau a un lien vers une page web (outil read_gift_link), Mn = numéro du membre (outil member_gifts).' : '.'),
+      '- Les données ci-dessous sont un CATALOGUE COMPACT de toutes les listes accessibles à l\'utilisateur : noms des cadeaux et états, sans descriptions ni adresses de liens. ★ = favori, ✓ = déjà réservé par quelqu\'un (ne le propose pas), Mn = numéro du membre (outil member_gifts)' +
+        (linkReaderEnabled ? ', #N = ce cadeau a un lien vers une page web (outil read_gift_link).' : '.'),
       linkReaderEnabled
         ? "- Pour une question sur un cadeau marqué #N (prix, disponibilité, détails, où l'acheter, alternatives), appelle d'abord read_gift_link avec son numéro, puis réponds avec ce que dit la page. Si le résultat indique que la page est illisible, fais un web_search avec le nom du cadeau et le site. Précise la date de relevé des prix."
         : null,
-      linkReaderEnabled
-        ? `- Pour une question sur les cadeaux d'une PERSONNE (le plus cher, le moins cher, le budget, ses listes en détail), le serveur lit ses listes et les pages de ses liens AVANT ta réponse : si le message de l'utilisateur contient « ${PREFETCH_MARKER} », ces données sont complètes, déjà triées par prix : utilise-les directement sans rappeler d'outil pour cette personne, et ne cherche sur le web que les cadeaux dont le prix est « inconnu ». Sans ces données, appelle member_gifts (read_links=true pour les prix).`
-        : null,
-      "- Quand tu cites un cadeau avec ses données, donne son lien ([nom](lien)) et sa description si elle existe. Ne dis jamais « le plus cher » sans avoir lu les prix : dis alors quels cadeaux n'ont pas de prix connu.",
+      `- Pour une question sur les cadeaux d'une PERSONNE (ses goûts, ses descriptions, ses liens, le plus cher, le moins cher, le budget), utilise les données pré-lues si le message contient « ${PREFETCH_MARKER} ». Sinon appelle member_gifts avec son numéro Mn${linkReaderEnabled ? ' (read_links=true pour les prix et disponibilités)' : ''} : le catalogue seul ne contient pas ces détails.`,
+      "- Quand tu disposes des données détaillées d'un cadeau, donne son lien ([nom](lien)) et sa description si elle existe. Ne devine jamais une description ou un prix absent du catalogue. Ne dis jamais « le plus cher » sans avoir lu les prix : dis alors quels cadeaux n'ont pas de prix connu.",
       "- Ne propose pas un cadeau déjà présent dans la liste de la personne concernée.",
       "- Les réservations des listes de l'utilisateur lui-même sont une surprise : tu ne les connais pas, ne les devine pas.",
       webSearchEnabled
@@ -944,8 +937,8 @@ class ShopiaController {
     ];
     const tools = [
       ...(linkReaderEnabled ? [READ_GIFT_LINK_TOOL] : []),
-      // the instructions and the skills describe member_gifts only with the link reader
-      ...(config.linkReaderEnabled ? [MEMBER_GIFTS_TOOL] : []),
+      // Details are loaded on demand even when reading web pages is disabled.
+      MEMBER_GIFTS_TOOL,
       ...(webSearchEnabled ? [WEB_SEARCH_TOOL] : []),
     ];
     const sources = prefetch ? [...prefetch.sources] : [];
