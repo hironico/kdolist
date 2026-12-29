@@ -48,6 +48,7 @@ export interface Gift {
   description?: string;
   isHidden?: boolean;
   isFavorite?: boolean;
+  rank: number;
   selectedAt?: Date | null;
   selectedById?: string | null;
   /**

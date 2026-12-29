@@ -1,12 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Gift } from "@/LoginContext";
-import { Typography, IconButton, Avatar, keyframes } from '@mui/material';
+import { Typography, IconButton, Avatar, Box, keyframes } from '@mui/material';
+import { useSortable } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import DeleteIcon from '@mui/icons-material/Delete';
 import CheckIcon from '@mui/icons-material/Check';
 import FavoriteIcon from '@mui/icons-material/Favorite';
 import FavoriteBorderIcon from '@mui/icons-material/FavoriteBorder';
 import SwipeableListItem, { SwipeableListItemAction } from '../SwipeableListItem/SwipeableListItem';
-import { Redeem } from '@mui/icons-material';
 
 // Bounce animation for favorite icon
 const favoriteBounce = keyframes`
@@ -40,6 +41,7 @@ type GiftsListContentsProps = {
     isOwner: boolean;
     showTakenToOwner: boolean;
     currentUserId?: string;
+    reorderEnabled: boolean;
     onDelete: () => void;
     onTake: () => void;
     onEdit: () => void;
@@ -52,7 +54,12 @@ type GiftsListContentsProps = {
  * - Always shown for non-owners when gift is taken
  * - For owners: only shown if showTakenToOwner is true (useful for collections/series tracking)
  */
-const GiftsListItem: React.FC<GiftsListContentsProps> = ({ oneGift, editable, isOwner, showTakenToOwner, currentUserId, onDelete: deleteAction, onTake: takeAction, onEdit: editAction, onFavorite: favoriteAction }) => {
+const GiftsListItem: React.FC<GiftsListContentsProps> = ({ oneGift, editable, isOwner, showTakenToOwner, currentUserId, reorderEnabled, onDelete: deleteAction, onTake: takeAction, onEdit: editAction, onFavorite: favoriteAction }) => {
+
+    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+        id: oneGift.id,
+        disabled: !reorderEnabled,
+    });
 
     const isTaken = oneGift.selectedById !== null;
     const isTakenByCurrentUser = isTaken && oneGift.selectedById === currentUserId;
@@ -155,17 +162,35 @@ const GiftsListItem: React.FC<GiftsListContentsProps> = ({ oneGift, editable, is
     );
 
     return (
-        <SwipeableListItem
-            keyId={`gift - ${oneGift.id} `}
-            onClickMain={editAction}
-            primaryText={primaryText}
-            secondaryText={secondaryText}
-            action1={editable ? deleteActionSwipe : undefined}
-            action2={takeActionSwipe}
-            icon={giftIcon}
-            iconTint="none"
-            rightContent={rightContent}
-        />
+        <Box
+            ref={setNodeRef}
+            {...attributes}
+            {...listeners}
+            style={{
+                transform: CSS.Transform.toString(transform),
+                transition,
+            }}
+            sx={{
+                position: 'relative',
+                zIndex: isDragging ? 10 : 'auto',
+                opacity: isDragging ? 0.9 : 1,
+                boxShadow: isDragging ? 6 : 0,
+                touchAction: reorderEnabled ? 'manipulation' : 'auto',
+                cursor: isDragging ? 'grabbing' : 'default',
+            }}
+        >
+            <SwipeableListItem
+                keyId={`gift-${oneGift.id}`}
+                onClickMain={editAction}
+                primaryText={primaryText}
+                secondaryText={secondaryText}
+                action1={editable ? deleteActionSwipe : undefined}
+                action2={takeActionSwipe}
+                icon={giftIcon}
+                iconTint="none"
+                rightContent={rightContent}
+            />
+        </Box>
     );
 }
 

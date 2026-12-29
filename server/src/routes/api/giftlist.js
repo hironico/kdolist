@@ -138,6 +138,40 @@ giftListApi.get('/contents/:id', authenticateJWT, async (req, res) => {
 });
 
 /**
+ * Persist the complete display order of a list. Requiring every gift exactly
+ * once prevents a filtered or stale client from dropping gifts from the order.
+ */
+giftListApi.put('/:id/gifts/ranks', authenticateJWT, async (req, res) => {
+    const listId = req.params.id;
+    const { giftIds } = req.body;
+
+    if (!listId || !Array.isArray(giftIds)) {
+        res.status(400).send('A complete giftIds array is required.').end();
+        return;
+    }
+
+    try {
+        const authorized = await giftlistcontroller.isUserAuthorizedToEdit(listId, req.user.id);
+        if (!authorized) {
+            res.status(403).send('You do not have permission to reorder gifts in this list.').end();
+            return;
+        }
+
+        const ranks = await giftlistcontroller.reorderGiftRanks(listId, giftIds);
+        if (ranks === null) {
+            res.status(409).send('The gift order is stale or incomplete. Reload the list and try again.').end();
+            return;
+        }
+
+        await giftlistcontroller.touchList(listId);
+        res.status(200).json({ ranks });
+    } catch (error) {
+        logger.error(`Cannot reorder gifts in list ${listId}: ${error}`);
+        res.status(500).send('Cannot reorder gifts.').end();
+    }
+});
+
+/**
  * Create or update a list for the current logged-in user.
  * Accepts isCollaborative (boolean) and groupIds (string[]) in the body.
  * Returns the saved list.

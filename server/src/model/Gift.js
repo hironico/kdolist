@@ -27,6 +27,11 @@ Gift.init({
         allowNull: false,
         comment: 'If true, this gift is marked as a favorite by the list owner'
     },
+    rank: {
+        type: DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 0
+    },
     selectedAt: DataTypes.DATE,
 }, { sequelize, modelName: 'gift', onDelete: 'CASCADE' });
 

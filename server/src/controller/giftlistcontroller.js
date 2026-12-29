@@ -2,13 +2,16 @@ const { DataTypes, where } = require('sequelize');
 const { GiftList, Gift, Group, GroupAccess, GroupMembership, Notification, Link, Image, User, sequelize, CONFIRMED_MEMBERSHIP_STATUSES } = require('../model');
 const { Op } = require('sequelize');
 const logger = require('../logger');
+const { getNextGiftRank, buildGiftRankUpdates } = require('./giftRank');
 
 class GiftListController {
   async addGift({ giftListId, name, isHidden, selectedAt, selectedById }, userId = null) {
     const giftList = await GiftList.findByPk(giftListId);
     if (!giftList) throw new Error(`Cannot add Gift to list. List not found ${giftListId}`);
 
-    const gift = await Gift.create({ name, giftListId, isHidden, selectedAt, selectedById });
+    const existingGifts = await Gift.findAll({ where: { giftListId }, attributes: ['rank'] });
+    const rank = getNextGiftRank(existingGifts);
+    const gift = await Gift.create({ name, giftListId, isHidden, selectedAt, selectedById, rank });
 
     logger.info(`Created gift: ${JSON.stringify(gift)}`);
 
@@ -16,6 +19,25 @@ class GiftListController {
     await this.touchList(giftListId);
 
     return gift;
+  }
+
+  async reorderGiftRanks(giftListId, orderedGiftIds) {
+    return sequelize.transaction(async transaction => {
+      const gifts = await Gift.findAll({
+        where: { giftListId },
+        attributes: ['id', 'rank'],
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      const rankUpdates = buildGiftRankUpdates(gifts, orderedGiftIds);
+      if (rankUpdates === null) return null;
+
+      for (const { id, rank } of rankUpdates) {
+        await Gift.update({ rank }, { where: { id, giftListId }, transaction, silent: true });
+      }
+
+      return rankUpdates;
+    });
   }
 
   async removeGift(giftId, userId = null) {

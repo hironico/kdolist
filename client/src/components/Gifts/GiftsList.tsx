@@ -17,6 +17,24 @@ import GiftGridItem from './GiftGridItem';
 import { FilterBar } from '../FilterBar';
 import { Filter } from '../FilterBar/FilterBar';
 import { useAuthenticatedApi } from '@/hooks/useAuthenticatedApi';
+import {
+  closestCenter,
+  CollisionDetection,
+  DndContext,
+  DragEndEvent,
+  KeyboardSensor,
+  MouseSensor,
+  TouchSensor,
+  useSensor,
+  useSensors,
+} from '@dnd-kit/core';
+import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
+import {
+  sortableKeyboardCoordinates,
+  SortableContext,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { giftCategory, reorderGifts, sortGifts } from './giftOrdering';
 
 // List / grid display, shown as an iOS segmented control.
 type ViewMode = 'list' | 'grid';
@@ -43,6 +61,7 @@ const newEmptyGift = (): Gift => {
     updatedAt: new Date(),
     links: [],
     images: [],
+    rank: 0,
     selectedAt: null,
     selectedById: null,
   };
@@ -63,6 +82,7 @@ const GifsList: React.FC<GiftsListProps> = ({ editable }) => {
   const [activeFilters, setActiveFilters] = useState<Filter<Gift>[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [savingRanks, setSavingRanks] = useState(false);
   const cleanupProposedRef = useRef(false);
   const listViewRef = useRef<HTMLDivElement>(null);
   const gridViewRef = useRef<HTMLDivElement>(null);
@@ -73,6 +93,11 @@ const GifsList: React.FC<GiftsListProps> = ({ editable }) => {
   });
 
   const api = useAuthenticatedApi();
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 1000, tolerance: 8 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
 
   const handleViewModeChange = (newViewMode: ViewMode | undefined) => {
     if (newViewMode) {
@@ -202,6 +227,30 @@ const GifsList: React.FC<GiftsListProps> = ({ editable }) => {
     });
   };
 
+  const handleDragEnd = async ({ active, over }: DragEndEvent) => {
+    if (!over || !appContext.giftList || savingRanks) return;
+
+    const previousContents = appContext.giftListContents;
+    const reorderedGifts = reorderGifts(previousContents, String(active.id), String(over.id));
+    if (!reorderedGifts) return;
+
+    appContext.setGiftListContents(reorderedGifts);
+    setSavingRanks(true);
+
+    try {
+      const response = await api.put(`${apiBaseUrl}/giftlist/${appContext.giftList.id}/gifts/ranks`, {
+        giftIds: reorderedGifts.map(gift => gift.id),
+      });
+      if (!response.ok) throw new Error(await response.text());
+    } catch (error) {
+      console.error('Cannot save gift ranks:', error);
+      appContext.setGiftListContents(previousContents);
+      showError(`Impossible d'enregistrer le nouvel ordre des cadeaux.`);
+    } finally {
+      setSavingRanks(false);
+    }
+  };
+
   const handleAddGift = () => {
     setGift(newEmptyGift());
     setGiftEditorOpen(true);
@@ -298,14 +347,21 @@ const GifsList: React.FC<GiftsListProps> = ({ editable }) => {
       });
   };
 
-  // Sort gifts: favorites first, then by update date
-  const sortedGifts = loading ? [] : [...appContext.giftListContents].sort((a, b) => {
-    // Favorites come first
-    if (a.isFavorite && !b.isFavorite) return -1;
-    if (!a.isFavorite && b.isFavorite) return 1;
-    // If both are favorites or both are not, sort by update date (most recent first)
-    return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-  });
+  // Favorites first, then available and reserved gifts; ranks order each category.
+  const sortedGifts = loading ? [] : sortGifts(appContext.giftListContents);
+  const giftsById = new Map(sortedGifts.map(gift => [gift.id, gift]));
+  const sameCategoryCollisionDetection: CollisionDetection = (args) => {
+    const activeGift = giftsById.get(String(args.active.id));
+    if (!activeGift) return [];
+
+    return closestCenter({
+      ...args,
+      droppableContainers: args.droppableContainers.filter(container => {
+        const overGift = giftsById.get(String(container.id));
+        return overGift && giftCategory(overGift) === giftCategory(activeGift);
+      }),
+    });
+  };
 
   const filteredGifts = sortedGifts.filter(g => {
     // Apply chip filters
@@ -327,6 +383,13 @@ const GifsList: React.FC<GiftsListProps> = ({ editable }) => {
 
     return true;
   });
+
+  // Reordering needs the complete list so that no hidden gift loses its rank.
+  const reorderEnabled = editable
+    && viewMode === 'list'
+    && activeFilters.length === 0
+    && searchQuery.trim() === ''
+    && !savingRanks;
 
   // Render content based on view mode
   let listContents;
@@ -363,6 +426,7 @@ const GifsList: React.FC<GiftsListProps> = ({ editable }) => {
         isOwner={isOwner}
         showTakenToOwner={showTakenToOwner}
         currentUserId={appContext.loginInfo.id}
+        reorderEnabled={reorderEnabled}
         onDelete={() => handleConfirmDeleteGift(oneGift)}
         onTake={() => toggleSelectGift(oneGift)}
         onEdit={() => handleEditGift(oneGift)}
@@ -438,7 +502,19 @@ const GifsList: React.FC<GiftsListProps> = ({ editable }) => {
           {/* Creating a gift is done from here, not from the floating pill. */}
           {editable && <AddActionSection label="Ajouter un cadeau" onClick={handleAddGift} />}
           <List sx={{ m: '0px', minWidth: 0, ...nestedListSx }}>
-            {listContents}
+            <DndContext
+              sensors={sensors}
+              collisionDetection={sameCategoryCollisionDetection}
+              modifiers={[restrictToVerticalAxis]}
+              onDragEnd={handleDragEnd}
+            >
+              <SortableContext
+                items={filteredGifts.map(gift => gift.id)}
+                strategy={verticalListSortingStrategy}
+              >
+                {listContents}
+              </SortableContext>
+            </DndContext>
           </List>
         </Box>
       ) : (
